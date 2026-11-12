@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+token.json
+credentials.json
+.env

@@ -1,0 +1,89 @@
+"""Settings: TOML file for options, environment variables for secrets only."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+CONFIG_ENV = "MAILMIND_CONFIG"
+DEFAULT_CONFIG_PATH = Path("~/.config/mailmind/config.toml")
+DEFAULT_DATA_DIR = Path("~/.local/share/mailmind")
+
+EXAMPLE_CONFIG = """\
+# mailmind configuration. Secrets do NOT go here; set them as environment variables:
+#   ANTHROPIC_API_KEY, MAILMIND_TELEGRAM_TOKEN, MAILMIND_TELEGRAM_CHAT_ID
+
+# Where the SQLite database and Gmail token live.
+# data_dir = "~/.local/share/mailmind"
+
+[models]
+# triage = "claude-haiku-4-5-20251001"
+# assistant = "claude-sonnet-5-5"
+
+[sync]
+# interval_minutes = 10
+
+[digest]
+# time = "08:00"
+"""
+
+
+@dataclass(frozen=True)
+class Secrets:
+    anthropic_api_key: str | None = None
+    telegram_token: str | None = None
+    telegram_chat_id: str | None = None
+
+    def __repr__(self) -> str:  # never leak values into logs
+        return "Secrets(<redacted>)"
+
+
+@dataclass(frozen=True)
+class Settings:
+    data_dir: Path = field(default_factory=lambda: DEFAULT_DATA_DIR.expanduser())
+    triage_model: str = "claude-haiku-4-5-20251001"
+    assistant_model: str = "claude-sonnet-5-5"
+    sync_interval_minutes: int = 10
+    digest_time: str = "08:00"
+    secrets: Secrets = field(default_factory=Secrets)
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "mailmind.db"
+
+
+def resolve_config_path(cli_path: str | os.PathLike[str] | None, env: Mapping[str, str]) -> Path:
+    """Precedence: --config, then MAILMIND_CONFIG, then the default location."""
+    raw = cli_path or env.get(CONFIG_ENV) or DEFAULT_CONFIG_PATH
+    return Path(raw).expanduser()
+
+
+def load_settings(
+    path: str | os.PathLike[str] | None = None, env: Mapping[str, str] | None = None
+) -> Settings:
+    env = os.environ if env is None else env
+    cfg_path = resolve_config_path(path, env)
+    data: dict = {}
+    if cfg_path.is_file():
+        with cfg_path.open("rb") as fh:
+            data = tomllib.load(fh)
+    defaults = Settings()
+    models = data.get("models", {})
+    sync = data.get("sync", {})
+    digest = data.get("digest", {})
+    secrets = Secrets(
+        anthropic_api_key=env.get("ANTHROPIC_API_KEY") or None,
+        telegram_token=env.get("MAILMIND_TELEGRAM_TOKEN") or None,
+        telegram_chat_id=env.get("MAILMIND_TELEGRAM_CHAT_ID") or None,
+    )
+    return Settings(
+        data_dir=Path(data.get("data_dir", defaults.data_dir)).expanduser(),
+        triage_model=models.get("triage", defaults.triage_model),
+        assistant_model=models.get("assistant", defaults.assistant_model),
+        sync_interval_minutes=int(sync.get("interval_minutes", defaults.sync_interval_minutes)),
+        digest_time=str(digest.get("time", defaults.digest_time)),
+        secrets=secrets,
+    )
