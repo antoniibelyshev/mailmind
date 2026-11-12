@@ -7,7 +7,7 @@ import os
 import sys
 from collections.abc import Sequence
 
-from . import __version__, db, triage
+from . import __version__, assistant, db, triage
 from .config import EXAMPLE_CONFIG, load_settings, resolve_config_path
 from .llm import LLM, AnthropicLLM, LLMError
 
@@ -80,6 +80,21 @@ def cmd_triage(args: argparse.Namespace, llm: LLM | None = None) -> int:
     return 1 if failed and not done else 0
 
 
+def cmd_ask(args: argparse.Namespace, llm: LLM | None = None) -> int:
+    settings = load_settings(args.config)
+    conn = db.connect(settings.db_path)
+    try:
+        if llm is None:
+            llm = AnthropicLLM(settings.secrets.anthropic_api_key, max_tokens=2000)
+        print(assistant.ask(conn, llm, settings, args.question))
+    except LLMError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    return 0
+
+
 def cmd_list(args: argparse.Namespace) -> int:
     settings = load_settings(args.config)
     conn = db.connect(settings.db_path)
@@ -114,6 +129,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_triage = sub.add_parser("triage", help="classify untriaged threads with Claude")
     p_triage.add_argument("--limit", type=int, help="max threads this run (default: config)")
     p_triage.set_defaults(func=cmd_triage)
+    p_ask = sub.add_parser("ask", help="ask a question about your stored mail")
+    p_ask.add_argument("question")
+    p_ask.set_defaults(func=cmd_ask)
     p_list = sub.add_parser("list", help="print triaged threads")
     p_list.add_argument("--category", choices=triage.CATEGORIES)
     p_list.set_defaults(func=cmd_list)

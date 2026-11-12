@@ -40,6 +40,27 @@ MIGRATIONS: list[str] = [
     );
     """,
     "ALTER TABLE threads ADD COLUMN action TEXT;",
+    """
+    CREATE VIRTUAL TABLE messages_fts USING fts5(
+        subject, from_addr, body_text, content='messages', content_rowid='rowid'
+    );
+    INSERT INTO messages_fts(rowid, subject, from_addr, body_text)
+        SELECT rowid, subject, from_addr, body_text FROM messages;
+    CREATE TRIGGER messages_fts_ai AFTER INSERT ON messages BEGIN
+        INSERT INTO messages_fts(rowid, subject, from_addr, body_text)
+        VALUES (new.rowid, new.subject, new.from_addr, new.body_text);
+    END;
+    CREATE TRIGGER messages_fts_ad AFTER DELETE ON messages BEGIN
+        INSERT INTO messages_fts(messages_fts, rowid, subject, from_addr, body_text)
+        VALUES ('delete', old.rowid, old.subject, old.from_addr, old.body_text);
+    END;
+    CREATE TRIGGER messages_fts_au AFTER UPDATE ON messages BEGIN
+        INSERT INTO messages_fts(messages_fts, rowid, subject, from_addr, body_text)
+        VALUES ('delete', old.rowid, old.subject, old.from_addr, old.body_text);
+        INSERT INTO messages_fts(rowid, subject, from_addr, body_text)
+        VALUES (new.rowid, new.subject, new.from_addr, new.body_text);
+    END;
+    """,
 ]
 
 
