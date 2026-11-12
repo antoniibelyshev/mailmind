@@ -1,0 +1,53 @@
+from pathlib import Path
+
+from mailmind.config import Settings, load_settings, resolve_config_path
+
+
+def test_defaults_when_no_file(tmp_path):
+    s = load_settings(tmp_path / "missing.toml", env={})
+    assert s.triage_model == "claude-haiku-4-5-20251001"
+    assert s.assistant_model == "claude-sonnet-5-5"
+    assert s.sync_interval_minutes == 10
+    assert s.digest_time == "08:00"
+    assert s.data_dir == Settings().data_dir
+    assert s.secrets.anthropic_api_key is None
+
+
+def test_file_overrides_defaults(tmp_path):
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(
+        'data_dir = "/x/y"\n[models]\ntriage = "t"\n[sync]\ninterval_minutes = 3\n'
+        '[digest]\ntime = "07:30"\n'
+    )
+    s = load_settings(cfg, env={})
+    assert s.data_dir == Path("/x/y")
+    assert s.triage_model == "t"
+    assert s.assistant_model == "claude-sonnet-5-5"
+    assert s.sync_interval_minutes == 3
+    assert s.digest_time == "07:30"
+
+
+def test_secrets_only_from_env(tmp_path):
+    cfg = tmp_path / "c.toml"
+    cfg.write_text('anthropic_api_key = "nope"\n[telegram]\ntoken = "nope"\n')
+    s = load_settings(cfg, env={})
+    assert s.secrets.anthropic_api_key is None
+    assert s.secrets.telegram_token is None
+    s = load_settings(
+        cfg,
+        env={
+            "ANTHROPIC_API_KEY": "k",
+            "MAILMIND_TELEGRAM_TOKEN": "t",
+            "MAILMIND_TELEGRAM_CHAT_ID": "42",
+        },
+    )
+    assert (s.secrets.anthropic_api_key, s.secrets.telegram_token) == ("k", "t")
+    assert s.secrets.telegram_chat_id == "42"
+    assert "42" not in repr(s.secrets)
+
+
+def test_config_path_precedence(tmp_path):
+    env = {"MAILMIND_CONFIG": str(tmp_path / "env.toml")}
+    assert resolve_config_path("cli.toml", env) == Path("cli.toml")
+    assert resolve_config_path(None, env) == tmp_path / "env.toml"
+    assert resolve_config_path(None, {}).name == "config.toml"

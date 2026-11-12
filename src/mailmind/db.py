@@ -1,0 +1,69 @@
+"""SQLite storage with a minimal versioned-migration mechanism."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+MIGRATIONS: list[str] = [
+    """
+    CREATE TABLE threads (
+        id TEXT PRIMARY KEY,
+        subject TEXT,
+        last_message_at INTEGER,
+        category TEXT,
+        priority INTEGER,
+        summary TEXT,
+        state_json TEXT,
+        needs_reply INTEGER,
+        needs_action INTEGER,
+        triaged_at INTEGER,
+        notified_at INTEGER
+    );
+    CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES threads(id),
+        from_addr TEXT,
+        to_addrs TEXT,
+        cc_addrs TEXT,
+        date TEXT,
+        subject TEXT,
+        snippet TEXT,
+        body_text TEXT,
+        label_ids TEXT,
+        internal_date INTEGER
+    );
+    CREATE INDEX idx_messages_thread ON messages(thread_id);
+    CREATE TABLE sync_state (
+        key TEXT PRIMARY KEY,
+        value TEXT
+    );
+    """,
+]
+
+
+def schema_version(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
+    return row[0] or 0
+
+
+def migrate(conn: sqlite3.Connection) -> int:
+    """Apply pending migrations; safe to call repeatedly. Returns the schema version."""
+    conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
+    current = schema_version(conn)
+    for version, script in enumerate(MIGRATIONS, start=1):
+        if version <= current:
+            continue
+        with conn:
+            conn.executescript("BEGIN;" + script)
+            conn.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))
+    return schema_version(conn)
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    migrate(conn)
+    return conn
