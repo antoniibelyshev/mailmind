@@ -23,6 +23,11 @@ EXAMPLE_CONFIG = """\
 # triage = "claude-haiku-4-5-20251001"
 # assistant = "claude-sonnet-5-5"
 
+[triage]
+# about_me = "I am a CTO; my co-founder is alice@example.com"
+# vip_senders = ["boss@example.com", "@important-client.com"]
+# batch_limit = 20
+
 [sync]
 # interval_minutes = 10
 # backfill_days = 30
@@ -53,6 +58,9 @@ class Settings:
     credentials_path: Path | None = None
     digest_time: str = "08:00"
     secrets: Secrets = field(default_factory=Secrets)
+    about_me: str = ""
+    vip_senders: tuple[str, ...] = ()
+    triage_batch_limit: int = 20
 
     @property
     def db_path(self) -> Path:
@@ -86,6 +94,7 @@ def load_settings(
     models = data.get("models", {})
     sync = data.get("sync", {})
     digest = data.get("digest", {})
+    triage = data.get("triage", {})
     secrets = Secrets(
         anthropic_api_key=env.get("ANTHROPIC_API_KEY") or None,
         telegram_token=env.get("MAILMIND_TELEGRAM_TOKEN") or None,
@@ -101,4 +110,7 @@ def load_settings(
         credentials_path=Path(creds_raw).expanduser() if creds_raw else None,
         digest_time=str(digest.get("time", defaults.digest_time)),
         secrets=secrets,
+        about_me=str(triage.get("about_me", defaults.about_me)),
+        vip_senders=tuple(str(v).lower() for v in triage.get("vip_senders", ())),
+        triage_batch_limit=int(triage.get("batch_limit", defaults.triage_batch_limit)),
     )
