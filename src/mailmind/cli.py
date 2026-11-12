@@ -7,8 +7,9 @@ import os
 import sys
 from collections.abc import Sequence
 
-from . import __version__, db
+from . import __version__, db, triage
 from .config import EXAMPLE_CONFIG, load_settings, resolve_config_path
+from .llm import LLM, AnthropicLLM, LLMError
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -28,6 +29,40 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_triage(args: argparse.Namespace, llm: LLM | None = None) -> int:
+    settings = load_settings(args.config)
+    conn = db.connect(settings.db_path)
+    try:
+        if llm is None:
+            llm = AnthropicLLM(settings.secrets.anthropic_api_key)
+        done, failed = triage.triage_pending(conn, llm, settings, args.limit)
+    except LLMError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    print(f"Triaged {done} thread(s), {failed} failed.")
+    return 1 if failed and not done else 0
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    settings = load_settings(args.config)
+    conn = db.connect(settings.db_path)
+    sql = "SELECT * FROM threads WHERE triaged_at IS NOT NULL"
+    params: list[str] = []
+    if args.category:
+        sql += " AND category = ?"
+        params.append(args.category)
+    sql += " ORDER BY priority DESC, last_message_at DESC"
+    for r in conn.execute(sql, params):
+        print(f"[P{r['priority']}] {r['category']:<12} {r['subject'] or '(no subject)'}")
+        print(f"    {r['summary']}")
+        if r["action"]:
+            print(f"    action: {r['action']}")
+    conn.close()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mailmind", description="Personal Gmail triage assistant."
@@ -37,6 +72,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     p_init = sub.add_parser("init", help="create data dir, database and example config")
     p_init.set_defaults(func=cmd_init)
+    p_triage = sub.add_parser("triage", help="classify untriaged threads with Claude")
+    p_triage.add_argument("--limit", type=int, help="max threads this run (default: config)")
+    p_triage.set_defaults(func=cmd_triage)
+    p_list = sub.add_parser("list", help="print triaged threads")
+    p_list.add_argument("--category", choices=triage.CATEGORIES)
+    p_list.set_defaults(func=cmd_list)
     return parser
 
 
