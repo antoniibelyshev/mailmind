@@ -192,3 +192,135 @@ def test_cli_ask(tmp_path, capsys):
     llm = ScriptedLLM(ChatTurn(text="nothing yet"))
     assert cmd_ask(Namespace(config=cfg, question="hi"), llm) == 0
     assert "nothing yet" in capsys.readouterr().out
+
+
+# --- search_gmail (on-demand older mail) ---
+
+OLD_MS = 1_000_000_000_000  # year 2001, in ms: far older than any backfill window
+
+
+def _gmsg(mid, tid, date=OLD_MS, subject="Old mail"):
+    return {
+        "id": mid,
+        "threadId": tid,
+        "snippet": "snip",
+        "labelIds": ["INBOX"],
+        "internalDate": str(date),
+        "payload": {
+            "mimeType": "text/plain",
+            "headers": [
+                {"name": "Subject", "value": subject},
+                {"name": "From", "value": "Old Friend <old@x.com>"},
+            ],
+            "body": {"data": "aGVsbG8"},
+        },
+    }
+
+
+class FakeGmail:
+    def __init__(self, messages):
+        self.messages = messages
+        self.listed = 0  # how many ids the generator was asked for
+        self.fetched = []
+        self.queries = []
+
+    def list_message_ids(self, query):
+        self.queries.append(query)
+        for mid in self.messages:
+            self.listed += 1
+            yield mid
+
+    def get_message(self, mid):
+        self.fetched.append(mid)
+        return self.messages.get(mid)
+
+
+def _search(conn, gmail):
+    return assistant.make_gmail_search(conn, gmail, Settings())
+
+
+def test_search_gmail_stores_old_mail_readable_by_get_thread(conn):
+    gmail = FakeGmail({"g1": _gmsg("g1", "old1")})
+    llm = ScriptedLLM(
+        call("search_gmail", query="from:old@x.com before:2002/01/01"), ChatTurn(text="ok")
+    )
+    assert assistant.ask(conn, llm, Settings(), "q", gmail_search=_search(conn, gmail)) == "ok"
+    names = [t["name"] for t in llm.calls[0]["tools"]]
+    assert "search_gmail" in names
+    result = llm.calls[1]["messages"][-1]["content"][0]["content"]
+    assert "old1" in result and "Old mail" in result and "old@x.com" in result
+    assert gmail.queries == ["from:old@x.com before:2002/01/01"]
+    assert "Old mail" in assistant.run_tool(conn, "get_thread", {"id": "old1"})
+
+
+def test_search_gmail_caps_and_stops_listing_early(conn):
+    gmail = FakeGmail({f"g{i}": _gmsg(f"g{i}", f"t{i}") for i in range(100)})
+    out = assistant.run_tool(
+        conn, "search_gmail", {"query": "x", "limit": 1000}, gmail_search=_search(conn, gmail)
+    )
+    assert len(gmail.fetched) == 25
+    assert gmail.listed == 25
+    assert out.count('"id"') == 25
+    gmail2 = FakeGmail({f"h{i}": _gmsg(f"h{i}", f"u{i}") for i in range(100)})
+    assistant.run_tool(
+        conn, "search_gmail", {"query": "x", "limit": 3}, gmail_search=_search(conn, gmail2)
+    )
+    assert len(gmail2.fetched) == 3
+
+
+def test_search_gmail_old_threads_not_triaged_or_alerted(conn):
+    from datetime import UTC, datetime
+
+    from mailmind import notify
+
+    before = conn.execute("SELECT COUNT(*) FROM threads WHERE triaged_at IS NULL").fetchone()[0]
+    gmail = FakeGmail({"g1": _gmsg("g1", "old1")})
+    _search(conn, gmail)("x", 5)
+    row = conn.execute("SELECT * FROM threads WHERE id='old1'").fetchone()
+    assert row["triaged_at"] is not None and row["notified_at"] is not None
+    pending = conn.execute("SELECT id FROM threads WHERE triaged_at IS NULL").fetchall()
+    assert "old1" not in [r["id"] for r in pending]
+    now = datetime.now(UTC)
+    s = Settings(vip_senders=("old@x.com",))
+    assert notify._eligible(conn, s, held=False) == []
+    assert f"{before} not triaged yet" in notify.build_digest(conn, s, now)[0]
+
+
+def test_search_gmail_keeps_existing_thread_state(conn):
+    conn.execute("UPDATE threads SET triaged_at=123, notified_at=456 WHERE id='t1'")
+    conn.execute("UPDATE threads SET triaged_at=NULL WHERE id='t2'")
+    conn.commit()
+    gmail = FakeGmail({"g1": _gmsg("g1", "t1"), "g2": _gmsg("g2", "t2")})
+    _search(conn, gmail)("x", 5)
+    t1 = conn.execute("SELECT triaged_at, notified_at FROM threads WHERE id='t1'").fetchone()
+    t2 = conn.execute("SELECT triaged_at FROM threads WHERE id='t2'").fetchone()
+    assert tuple(t1) == (123, 456)
+    assert t2["triaged_at"] is None
+
+
+def test_search_gmail_recent_new_thread_stays_pending(conn):
+    import time
+
+    gmail = FakeGmail({"g1": _gmsg("g1", "new1", date=int(time.time() * 1000))})
+    _search(conn, gmail)("x", 5)
+    row = conn.execute("SELECT triaged_at FROM threads WHERE id='new1'").fetchone()
+    assert row["triaged_at"] is None
+
+
+def test_search_gmail_error_becomes_tool_text(conn):
+    class Boom(FakeGmail):
+        def list_message_ids(self, query):
+            raise RuntimeError("quota exceeded")
+            yield
+
+    out = assistant.run_tool(
+        conn, "search_gmail", {"query": "x"}, gmail_search=_search(conn, Boom({}))
+    )
+    assert "quota exceeded" in out and out.startswith("<email_data>")
+
+
+def test_search_gmail_absent_without_client(conn):
+    llm = ScriptedLLM(ChatTurn(text="ok"))
+    assistant.ask(conn, llm, Settings(), "q")
+    assert "search_gmail" not in [t["name"] for t in llm.calls[0]["tools"]]
+    assert "unknown tool" in assistant.run_tool(conn, "search_gmail", {"query": "x"})

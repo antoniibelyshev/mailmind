@@ -35,6 +35,7 @@ class Bot:
         chat_id: str,
         llm: LLM | None,
         sync_now: Callable[[], str],
+        gmail_search: assistant.GmailSearch | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now().astimezone(),
     ) -> None:
         self.settings = settings
@@ -43,6 +44,7 @@ class Bot:
         self.chat_id = str(chat_id)
         self.llm = llm
         self.sync_now = sync_now
+        self.gmail_search = gmail_search
         self.clock = clock
         self.history: list[dict[str, str]] = []
 
@@ -108,6 +110,7 @@ class Bot:
                 text,
                 history=self.history,
                 actions={"sync_now": self.sync_now, "send_digest": self._digest},
+                gmail_search=self.gmail_search,
             )
         except LLMError as exc:
             self.reply(f"Sorry, I could not answer: {escape(str(exc))}")

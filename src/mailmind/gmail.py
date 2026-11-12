@@ -147,3 +147,12 @@ class RestGmailClient:
                 break
             params_iter["pageToken"] = token
         return changed - deleted, deleted, latest
+
+
+def try_client(settings) -> RestGmailClient | None:
+    """A Gmail client from cached credentials (never interactive), or None if unavailable."""
+    try:
+        creds = load_credentials(settings.credentials_file, settings.token_path, interactive=False)
+        return RestGmailClient.from_credentials(creds)
+    except Exception:  # missing/invalid token, refresh failure, missing google libs
+        return None
