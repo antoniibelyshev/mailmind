@@ -119,3 +119,11 @@ launchd (macOS), `~/Library/LaunchAgents/com.mailmind.plist`
   <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
 </dict></plist>
 ```
+
+## Assistant and older mail
+
+The assistant (`mailmind ask`, or free text in the Telegram chat) answers from the local database.
+When Gmail credentials load (non-interactively), it also gets a read-only `search_gmail` tool: for
+questions about mail older than the backfill window it runs a Gmail query (at most 25 messages per
+call) and stores the matches so it can read them. Mail fetched this way is never triaged in the
+background or alerted on; without credentials the tool is simply omitted.

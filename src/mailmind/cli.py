@@ -13,7 +13,7 @@ import time
 from collections.abc import Sequence
 from datetime import datetime
 
-from . import __version__, assistant, db, notify, runner, triage
+from . import __version__, assistant, db, gmail, notify, runner, triage
 from .bot import Bot
 from .config import EXAMPLE_CONFIG, Settings, load_settings, resolve_config_path
 from .llm import LLM, AnthropicLLM, LLMError
@@ -94,7 +94,9 @@ def cmd_ask(args: argparse.Namespace, llm: LLM | None = None) -> int:
     try:
         if llm is None:
             llm = AnthropicLLM(settings.secrets.anthropic_api_key, max_tokens=2000)
-        print(assistant.ask(conn, llm, settings, args.question))
+        client = gmail.try_client(settings)
+        search = assistant.make_gmail_search(conn, client, settings) if client else None
+        print(assistant.ask(conn, llm, settings, args.question, gmail_search=search))
     except LLMError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -106,7 +108,7 @@ def cmd_ask(args: argparse.Namespace, llm: LLM | None = None) -> int:
 def cmd_list(args: argparse.Namespace) -> int:
     settings = load_settings(args.config)
     conn = db.connect(settings.db_path)
-    sql = "SELECT * FROM threads WHERE triaged_at IS NOT NULL"
+    sql = "SELECT * FROM threads WHERE triaged_at IS NOT NULL AND category IS NOT NULL"
     params: list[str] = []
     if args.category:
         sql += " AND category = ?"
@@ -216,7 +218,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         if settings.secrets.anthropic_api_key:
             llm = AnthropicLLM(settings.secrets.anthropic_api_key, max_tokens=2000)
         pipeline = runner.build_pipeline(settings, conn, client, chat_id)
-        bot = Bot(settings, conn, client, chat_id, llm, lambda: pipeline.cycle().summary())
+        gmail_client = gmail.try_client(settings)
+        search = assistant.make_gmail_search(conn, gmail_client, settings) if gmail_client else None
+        bot = Bot(
+            settings,
+            conn,
+            client,
+            chat_id,
+            llm,
+            lambda: pipeline.cycle().summary(),
+            gmail_search=search,
+        )
 
         def _terminate(signum, frame):  # systemd/launchd stop: same clean path as Ctrl-C
             raise KeyboardInterrupt

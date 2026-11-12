@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import itertools
 import sqlite3
+import time
 from dataclasses import dataclass
 
 from .gmail import GmailClient, HistoryExpired
@@ -130,3 +132,76 @@ def run_sync(conn: sqlite3.Connection, client: GmailClient, backfill_days: int =
     with conn:
         _set_history_id(conn, latest)
     return SyncResult("incremental", fetched, len(threads), removed)
+
+
+ON_DEMAND_MAX = 25
+
+
+def _seconds(ts: int | None) -> int:
+    ts = ts or 0
+    return ts // 1000 if ts > 100_000_000_000 else ts
+
+
+def fetch_on_demand(
+    conn: sqlite3.Connection,
+    client: GmailClient,
+    query: str,
+    backfill_days: int,
+    limit: int = ON_DEMAND_MAX,
+    now: float | None = None,
+) -> list[str]:
+    """Fetch up to `limit` messages matching a Gmail query into the DB; return their thread ids.
+
+    Read-only and independent of sync: never touches the history id. Threads that are new and
+    whose latest message predates the backfill window are marked triaged and notified so the
+    background triage and alerts ignore them. Existing threads keep their triage/alert state.
+    """
+    limit = max(1, min(limit, ON_DEMAND_MAX))
+    ids_iter = client.list_message_ids(query)
+    try:
+        ids = list(itertools.islice(ids_iter, limit))  # stop early: do not drain the pages
+    finally:
+        close = getattr(ids_iter, "close", None)
+        if close:
+            close()
+    # thread id -> (triaged_at, notified_at) before this call; None if the thread is new.
+    prior: dict[str, tuple[int | None, int | None] | None] = {}
+    thread_ids: list[str] = []
+    for mid in ids:
+        row = conn.execute("SELECT thread_id FROM messages WHERE id = ?", (mid,)).fetchone()
+        if row is not None:  # already stored: nothing to fetch
+            tid = row["thread_id"]
+        else:
+            msg = client.get_message(mid)
+            if msg is None:
+                continue
+            rec = parse_message(msg)
+            tid = rec["thread_id"]
+            if tid not in prior:
+                t = conn.execute(
+                    "SELECT triaged_at, notified_at FROM threads WHERE id = ?", (tid,)
+                ).fetchone()
+                prior[tid] = (t["triaged_at"], t["notified_at"]) if t else None
+            with conn:
+                upsert_message(conn, rec)
+        if tid not in thread_ids:
+            thread_ids.append(tid)
+    stamp = int(now if now is not None else time.time())
+    cutoff = stamp - backfill_days * 86400
+    with conn:
+        for tid, old in prior.items():
+            if old is not None:  # existing thread: restore its state (upsert may reset triage)
+                conn.execute(
+                    "UPDATE threads SET triaged_at = ?, notified_at = ? WHERE id = ?",
+                    (*old, tid),
+                )
+                continue
+            last = conn.execute(
+                "SELECT last_message_at FROM threads WHERE id = ?", (tid,)
+            ).fetchone()
+            if _seconds(last["last_message_at"]) < cutoff:
+                conn.execute(
+                    "UPDATE threads SET triaged_at = ?, notified_at = ? WHERE id = ?",
+                    (stamp, stamp, tid),
+                )
+    return thread_ids

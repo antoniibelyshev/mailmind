@@ -13,7 +13,9 @@ from typing import Any
 
 from . import state
 from .config import Settings
+from .gmail import GmailClient
 from .llm import LLM, LLMError
+from .sync import fetch_on_demand
 
 MAX_ITERATIONS = 8
 MAX_TOOL_CHARS = 6000
@@ -21,6 +23,7 @@ MAX_LIMIT = 20
 MAX_BODY_CHARS = 1200
 MAX_THREAD_MESSAGES = 6
 MAX_HISTORY = 10
+GMAIL_MAX = 25
 
 SYSTEM_PROMPT = """\
 You are the owner's email assistant, chatting over Telegram. Answer questions about their email \
@@ -33,6 +36,10 @@ today), set_sender_rule ("treat sender Y as VIP / as noise", or clear). Find the
 with search_threads first. If several threads match, ask which one. After each state change, \
 confirm in one sentence what you changed. sync_now and send_digest (when available) run a \
 sync/triage pass and send the digest to the chat.
+- search_gmail (only when available) fetches OLDER mail from Gmail into the local database. Use it \
+only when search_threads finds nothing or too little for an older period; pass Gmail query \
+syntax (from:, subject:, after:YYYY/MM/DD, before:YYYY/MM/DD) and then read results with \
+get_thread. Never use it for recent mail.
 - "Which emails should I reply to?": list_open_items(kind=reply). "What needs action?": \
 list_open_items(kind=action). Topic/person/period questions: search_threads (use since).
 - Always cite threads as: subject, sender, date (so the owner can find them).
@@ -132,6 +139,22 @@ STATE_TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+GMAIL_TOOL: dict[str, Any] = {
+    "name": "search_gmail",
+    "description": (
+        "Search Gmail (read-only) for older mail missing from the local database; matching "
+        "messages are stored locally, then readable with get_thread. Returns brief results."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "Gmail search syntax"},
+            "limit": {"type": "integer", "description": f"max {GMAIL_MAX}"},
+        },
+        "required": ["query"],
+    },
+}
+
 ACTION_TOOLS: dict[str, dict[str, Any]] = {
     "sync_now": {
         "name": "sync_now",
@@ -146,6 +169,7 @@ ACTION_TOOLS: dict[str, dict[str, Any]] = {
 }
 
 Actions = Mapping[str, Callable[[], str]]
+GmailSearch = Callable[[str, int], list[dict[str, Any]]]
 
 _TS = (
     "(CASE WHEN t.last_message_at > 100000000000 "
@@ -322,7 +346,11 @@ def stats(
 
 
 def run_tool(
-    conn: sqlite3.Connection, name: str, args: dict[str, Any], actions: Actions | None = None
+    conn: sqlite3.Connection,
+    name: str,
+    args: dict[str, Any],
+    actions: Actions | None = None,
+    gmail_search: GmailSearch | None = None,
 ) -> str:
     """Execute one tool; errors become text for the model. Output is truncated and fenced."""
     try:
@@ -335,6 +363,15 @@ def run_tool(
             result = state.set_sender_rule(
                 conn, str(args.get("sender", "")), str(args.get("rule", ""))
             )
+        elif name == "search_gmail" and gmail_search is not None:
+            try:
+                limit = max(1, min(int(args.get("limit") or 10), GMAIL_MAX))
+            except (TypeError, ValueError):
+                limit = 10
+            try:
+                result = gmail_search(str(args.get("query", "")), limit)
+            except Exception as exc:  # HTTP, quota, auth: report to the model, never crash
+                result = {"error": f"gmail search failed: {exc}"}
         elif actions and name in actions:
             result = {"ok": True, "result": actions[name]()}
         elif name == "search_threads":
@@ -375,6 +412,7 @@ def ask(
     history: list[dict[str, str]] | None = None,
     max_iterations: int = MAX_ITERATIONS,
     actions: Actions | None = None,
+    gmail_search: GmailSearch | None = None,
 ) -> str:
     """Answer `question` from the DB. `history` is prior {role, content} text turns."""
     messages: list[dict[str, Any]] = [
@@ -385,6 +423,8 @@ def ask(
     messages.append({"role": "user", "content": question})
     system = build_system_prompt(settings)
     tools = TOOLS + STATE_TOOLS + [ACTION_TOOLS[n] for n in ACTION_TOOLS if n in (actions or {})]
+    if gmail_search is not None:
+        tools.append(GMAIL_TOOL)
     for _ in range(max_iterations):
         turn = llm.chat(
             model=settings.assistant_model, system=system, messages=messages, tools=tools
@@ -408,7 +448,7 @@ def ask(
                     {
                         "type": "tool_result",
                         "tool_use_id": c.id,
-                        "content": run_tool(conn, c.name, c.input, actions),
+                        "content": run_tool(conn, c.name, c.input, actions, gmail_search),
                     }
                     for c in turn.tool_calls
                 ],
@@ -425,3 +465,21 @@ def ask(
     if not turn.text.strip():
         raise LLMError("model gave no answer within the tool-call limit")
     return turn.text.strip()
+
+
+def make_gmail_search(conn: sqlite3.Connection, client: GmailClient, settings: Settings):
+    """Build the search_gmail callable: fetch matching older mail, return brief thread rows."""
+
+    def search(query: str, limit: int) -> list[dict[str, Any]]:
+        if not query.strip():
+            raise ValueError("query is required")
+        tids = fetch_on_demand(conn, client, query, settings.backfill_days, limit)
+        out = []
+        for tid in tids:
+            t = conn.execute("SELECT * FROM threads WHERE id = ?", (tid,)).fetchone()
+            if t is not None:
+                b = _brief(conn, t)
+                out.append({k: b[k] for k in ("id", "subject", "from", "date")})
+        return out
+
+    return search
