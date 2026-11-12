@@ -1,0 +1,52 @@
+from datetime import datetime, timezone
+
+import pytest
+
+from mailmind import db
+
+NOW = datetime(2027, 1, 15, 12, 0, tzinfo=timezone.utc)  # noqa: UP017
+
+
+def add_thread(conn, tid, subject="S", priority=3, category="needs-reply", sender="a@x.com", **kw):
+    cols = {
+        "id": tid,
+        "subject": subject,
+        "last_message_at": int(NOW.timestamp()) - 60,
+        "category": category,
+        "priority": priority,
+        "summary": f"sum {tid}",
+        "needs_reply": int(category == "needs-reply"),
+        "needs_action": int(category == "needs-action"),
+        "triaged_at": int(NOW.timestamp()) - 30,
+        **kw,
+    }
+    conn.execute(
+        f"INSERT INTO threads ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+        list(cols.values()),
+    )
+    conn.execute(
+        "INSERT INTO messages (id, thread_id, from_addr, subject, body_text, internal_date) "
+        "VALUES (?,?,?,?,?,?)",
+        (f"m-{tid}", tid, sender, subject, "body", cols["last_message_at"]),
+    )
+    conn.commit()
+
+
+class FakeSender:
+    def __init__(self):
+        self.sent: list[tuple[str, str]] = []
+
+    def send_message(self, chat_id, html_text):
+        self.sent.append((str(chat_id), html_text))
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = db.connect(tmp_path / "t.db")
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def sender():
+    return FakeSender()

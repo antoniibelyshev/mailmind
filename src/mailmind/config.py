@@ -6,6 +6,7 @@ import os
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, time
 from pathlib import Path
 
 CONFIG_ENV = "MAILMIND_CONFIG"
@@ -34,7 +35,11 @@ EXAMPLE_CONFIG = """\
 # credentials_path = "<data_dir>/credentials.json"   # OAuth client file from Google Cloud
 
 [digest]
-# time = "08:00"
+# time = "08:00"   # local time of the daily digest
+
+[notify]
+# min_priority = 4              # alert on threads with priority >= this (or from a VIP)
+# quiet_hours = "22:00-07:00"   # hold alerts for the digest during this local-time window
 """
 
 
@@ -61,6 +66,8 @@ class Settings:
     about_me: str = ""
     vip_senders: tuple[str, ...] = ()
     triage_batch_limit: int = 20
+    notify_min_priority: int = 4
+    quiet_hours: str | None = None
 
     @property
     def db_path(self) -> Path:
@@ -73,6 +80,22 @@ class Settings:
     @property
     def credentials_file(self) -> Path:
         return self.credentials_path or self.data_dir / "credentials.json"
+
+
+def parse_clock(value: str) -> time:
+    """Parse 'HH:MM' into a time of day."""
+    try:
+        return datetime.strptime(value.strip(), "%H:%M").time()
+    except ValueError:
+        raise ValueError(f"invalid time {value!r}, expected HH:MM") from None
+
+
+def parse_quiet_hours(spec: str) -> tuple[time, time]:
+    """Parse 'HH:MM-HH:MM' (the window may wrap past midnight)."""
+    start, sep, end = spec.partition("-")
+    if not sep:
+        raise ValueError(f"invalid quiet_hours {spec!r}, expected HH:MM-HH:MM")
+    return parse_clock(start), parse_clock(end)
 
 
 def resolve_config_path(cli_path: str | os.PathLike[str] | None, env: Mapping[str, str]) -> Path:
@@ -95,11 +118,17 @@ def load_settings(
     sync = data.get("sync", {})
     digest = data.get("digest", {})
     triage = data.get("triage", {})
+    notify = data.get("notify", {})
     secrets = Secrets(
         anthropic_api_key=env.get("ANTHROPIC_API_KEY") or None,
         telegram_token=env.get("MAILMIND_TELEGRAM_TOKEN") or None,
         telegram_chat_id=env.get("MAILMIND_TELEGRAM_CHAT_ID") or None,
     )
+    digest_time = str(digest.get("time", defaults.digest_time))
+    quiet_hours = str(notify["quiet_hours"]).strip() if notify.get("quiet_hours") else None
+    parse_clock(digest_time)  # fail early on a bad config value
+    if quiet_hours:
+        parse_quiet_hours(quiet_hours)
     creds_raw = sync.get("credentials_path")
     return Settings(
         data_dir=Path(data.get("data_dir", defaults.data_dir)).expanduser(),
@@ -108,9 +137,11 @@ def load_settings(
         sync_interval_minutes=int(sync.get("interval_minutes", defaults.sync_interval_minutes)),
         backfill_days=int(sync.get("backfill_days", defaults.backfill_days)),
         credentials_path=Path(creds_raw).expanduser() if creds_raw else None,
-        digest_time=str(digest.get("time", defaults.digest_time)),
+        digest_time=digest_time,
         secrets=secrets,
         about_me=str(triage.get("about_me", defaults.about_me)),
         vip_senders=tuple(str(v).lower() for v in triage.get("vip_senders", ())),
         triage_batch_limit=int(triage.get("batch_limit", defaults.triage_batch_limit)),
+        notify_min_priority=int(notify.get("min_priority", defaults.notify_min_priority)),
+        quiet_hours=quiet_hours,
     )

@@ -6,7 +6,7 @@ import json
 import re
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .config import Settings
@@ -190,6 +190,14 @@ def triage_pending(
 ) -> tuple[int, int]:
     """Triage threads with triaged_at IS NULL. Returns (done, failed). Never logs bodies."""
     limit = settings.triage_batch_limit if limit is None else limit
+    # Owner rules set from chat: VIP senders add to the config list; noise senders are demoted.
+    vip_rules = tuple(
+        r["pattern"] for r in conn.execute("SELECT pattern FROM sender_rules WHERE rule='vip'")
+    )
+    noise_rules = tuple(
+        r["pattern"] for r in conn.execute("SELECT pattern FROM sender_rules WHERE rule='noise'")
+    )
+    settings = replace(settings, vip_senders=settings.vip_senders + vip_rules)
     threads = conn.execute(
         "SELECT * FROM threads WHERE triaged_at IS NULL ORDER BY last_message_at DESC LIMIT ?",
         (limit,),
@@ -205,10 +213,15 @@ def triage_pending(
         except (TriageError, LLMError):
             failed += 1
             continue
+        if is_vip(messages[-1]["from_addr"] if messages else None, noise_rules):
+            r = replace(
+                r, category="noise", priority=1, needs_reply=False, needs_action=False, action=None
+            )
         with conn:
             conn.execute(
                 "UPDATE threads SET category=?, priority=?, summary=?, state_json=?, "
-                "needs_reply=?, needs_action=?, action=?, triaged_at=? WHERE id=?",
+                "needs_reply=?, needs_action=?, action=?, triaged_at=?, "
+                "done=0, snoozed_until=NULL, alert_held=0 WHERE id=?",
                 (
                     r.category,
                     r.priority,
