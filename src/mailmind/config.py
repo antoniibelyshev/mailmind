@@ -25,6 +25,8 @@ EXAMPLE_CONFIG = """\
 
 [sync]
 # interval_minutes = 10
+# backfill_days = 30
+# credentials_path = "<data_dir>/credentials.json"   # OAuth client file from Google Cloud
 
 [digest]
 # time = "08:00"
@@ -47,12 +49,22 @@ class Settings:
     triage_model: str = "claude-haiku-4-5-20251001"
     assistant_model: str = "claude-sonnet-5-5"
     sync_interval_minutes: int = 10
+    backfill_days: int = 30
+    credentials_path: Path | None = None
     digest_time: str = "08:00"
     secrets: Secrets = field(default_factory=Secrets)
 
     @property
     def db_path(self) -> Path:
         return self.data_dir / "mailmind.db"
+
+    @property
+    def token_path(self) -> Path:
+        return self.data_dir / "token.json"
+
+    @property
+    def credentials_file(self) -> Path:
+        return self.credentials_path or self.data_dir / "credentials.json"
 
 
 def resolve_config_path(cli_path: str | os.PathLike[str] | None, env: Mapping[str, str]) -> Path:
@@ -79,11 +91,14 @@ def load_settings(
         telegram_token=env.get("MAILMIND_TELEGRAM_TOKEN") or None,
         telegram_chat_id=env.get("MAILMIND_TELEGRAM_CHAT_ID") or None,
     )
+    creds_raw = sync.get("credentials_path")
     return Settings(
         data_dir=Path(data.get("data_dir", defaults.data_dir)).expanduser(),
         triage_model=models.get("triage", defaults.triage_model),
         assistant_model=models.get("assistant", defaults.assistant_model),
         sync_interval_minutes=int(sync.get("interval_minutes", defaults.sync_interval_minutes)),
+        backfill_days=int(sync.get("backfill_days", defaults.backfill_days)),
+        credentials_path=Path(creds_raw).expanduser() if creds_raw else None,
         digest_time=str(digest.get("time", defaults.digest_time)),
         secrets=secrets,
     )
