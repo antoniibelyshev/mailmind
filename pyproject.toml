@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Personal Gmail triage assistant with Claude and Telegram"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["anthropic>=0.40"]
 
 [project.scripts]
 mailmind = "mailmind.cli:main"

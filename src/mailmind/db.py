@@ -39,6 +39,7 @@ MIGRATIONS: list[str] = [
         value TEXT
     );
     """,
+    "ALTER TABLE threads ADD COLUMN action TEXT;",
 ]
 
 
