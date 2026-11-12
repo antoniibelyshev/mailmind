@@ -6,10 +6,12 @@ import json
 import re
 import sqlite3
 from collections import Counter
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from email.utils import parseaddr
 from typing import Any
 
+from . import state
 from .config import Settings
 from .llm import LLM, LLMError
 
@@ -21,9 +23,16 @@ MAX_THREAD_MESSAGES = 6
 MAX_HISTORY = 10
 
 SYSTEM_PROMPT = """\
-You answer the owner's questions about their email, using only the read-only tools provided \
-(search_threads, get_thread, list_open_items, stats) over a local database. Do not guess; \
-query the tools, a few targeted calls rather than broad ones. Keep the answer short.
+You are the owner's email assistant, chatting over Telegram. Answer questions about their email \
+and carry out their requests, using only the tools provided. Read tools (search_threads, \
+get_thread, list_open_items, stats) query a local database. Do not guess; query the tools, a \
+few targeted calls rather than broad ones. Keep the answer short.
+- Requests change LOCAL state only (Gmail is read-only and never modified): mark_done \
+("mark X as done/handled"), snooze ("snooze X until Friday": pass an ISO date computed from \
+today), set_sender_rule ("treat sender Y as VIP / as noise", or clear). Find the thread id \
+with search_threads first. If several threads match, ask which one. After each state change, \
+confirm in one sentence what you changed. sync_now and send_digest (when available) run a \
+sync/triage pass and send the digest to the chat.
 - "Which emails should I reply to?": list_open_items(kind=reply). "What needs action?": \
 list_open_items(kind=action). Topic/person/period questions: search_threads (use since).
 - Always cite threads as: subject, sender, date (so the owner can find them).
@@ -86,6 +95,57 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
 ]
+
+STATE_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "mark_done",
+        "description": "Mark a thread as done/handled (or reopen it with done=false). Local only.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"id": {"type": "string"}, "done": {"type": "boolean"}},
+            "required": ["id"],
+        },
+    },
+    {
+        "name": "snooze",
+        "description": "Hide a thread from open items and alerts until an ISO date. Local only.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "until": {"type": "string", "description": "ISO date YYYY-MM-DD"},
+            },
+            "required": ["id", "until"],
+        },
+    },
+    {
+        "name": "set_sender_rule",
+        "description": "Treat a sender address or domain as vip, as noise, or clear the rule.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "sender": {"type": "string", "description": "address or domain"},
+                "rule": {"type": "string", "enum": ["vip", "noise", "clear"]},
+            },
+            "required": ["sender", "rule"],
+        },
+    },
+]
+
+ACTION_TOOLS: dict[str, dict[str, Any]] = {
+    "sync_now": {
+        "name": "sync_now",
+        "description": "Sync Gmail, triage new threads and send alerts right now.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    "send_digest": {
+        "name": "send_digest",
+        "description": "Send the daily digest to the owner's chat now.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+}
+
+Actions = Mapping[str, Callable[[], str]]
 
 _TS = (
     "(CASE WHEN t.last_message_at > 100000000000 "
@@ -207,10 +267,11 @@ def list_open_items(conn: sqlite3.Connection, kind: str) -> list[dict[str, Any]]
     if kind not in ("reply", "action"):
         raise ValueError("kind must be 'reply' or 'action'")
     col = "needs_reply" if kind == "reply" else "needs_action"
+    clause, params = state.open_clause()
     rows = conn.execute(
-        f"SELECT t.* FROM threads t WHERE {col} = 1 "
+        f"SELECT t.* FROM threads t WHERE {col} = 1 AND {clause} "
         "ORDER BY priority DESC, last_message_at DESC LIMIT ?",
-        (MAX_LIMIT,),
+        [*params, MAX_LIMIT],
     )
     return [_brief(conn, r) for r in rows]
 
@@ -260,11 +321,24 @@ def stats(
     return {"by": by, "unit": "threads" if by == "category" else "messages", "top": top}
 
 
-def run_tool(conn: sqlite3.Connection, name: str, args: dict[str, Any]) -> str:
+def run_tool(
+    conn: sqlite3.Connection, name: str, args: dict[str, Any], actions: Actions | None = None
+) -> str:
     """Execute one tool; errors become text for the model. Output is truncated and fenced."""
     try:
-        if name == "search_threads":
-            result: Any = search_threads(
+        if name == "mark_done":
+            done = args.get("done", True)
+            result: Any = state.mark_done(conn, str(args.get("id", "")), done is not False)
+        elif name == "snooze":
+            result = state.snooze(conn, str(args.get("id", "")), str(args.get("until", "")))
+        elif name == "set_sender_rule":
+            result = state.set_sender_rule(
+                conn, str(args.get("sender", "")), str(args.get("rule", ""))
+            )
+        elif actions and name in actions:
+            result = {"ok": True, "result": actions[name]()}
+        elif name == "search_threads":
+            result = search_threads(
                 conn,
                 args.get("query"),
                 args.get("category"),
@@ -300,6 +374,7 @@ def ask(
     question: str,
     history: list[dict[str, str]] | None = None,
     max_iterations: int = MAX_ITERATIONS,
+    actions: Actions | None = None,
 ) -> str:
     """Answer `question` from the DB. `history` is prior {role, content} text turns."""
     messages: list[dict[str, Any]] = [
@@ -309,9 +384,10 @@ def ask(
     ]
     messages.append({"role": "user", "content": question})
     system = build_system_prompt(settings)
+    tools = TOOLS + STATE_TOOLS + [ACTION_TOOLS[n] for n in ACTION_TOOLS if n in (actions or {})]
     for _ in range(max_iterations):
         turn = llm.chat(
-            model=settings.assistant_model, system=system, messages=messages, tools=TOOLS
+            model=settings.assistant_model, system=system, messages=messages, tools=tools
         )
         if not turn.tool_calls:
             if not turn.text.strip():
@@ -332,7 +408,7 @@ def ask(
                     {
                         "type": "tool_result",
                         "tool_use_id": c.id,
-                        "content": run_tool(conn, c.name, c.input),
+                        "content": run_tool(conn, c.name, c.input, actions),
                     }
                     for c in turn.tool_calls
                 ],

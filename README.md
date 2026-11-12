@@ -39,3 +39,83 @@ mailmind only requests the `https://www.googleapis.com/auth/gmail.readonly` scop
 7. Run `uv run mailmind sync`. The first run backfills `[sync] backfill_days` (default 30)
    days; later runs are incremental via the Gmail history API, falling back to a bounded
    re-list if the stored history id has expired.
+
+## Telegram setup
+
+mailmind uses its own dedicated bot; do not reuse a token from anything else.
+
+1. In Telegram, talk to [@BotFather](https://t.me/BotFather): `/newbot`, pick a name, and copy
+   the token. Export it as `MAILMIND_TELEGRAM_TOKEN`.
+2. Send any message to your new bot, then run `uv run mailmind telegram-setup`. It prints the
+   chat id of each incoming message (not the text). Export it as `MAILMIND_TELEGRAM_CHAT_ID`.
+3. Only that chat is served; messages from every other chat are ignored silently.
+
+Options in `config.toml`: `[digest] time = "08:00"` (local time), `[notify] min_priority = 4`
+and `quiet_hours = "22:00-07:00"`. Alerts are sent once per thread with priority >=
+`min_priority` or from a VIP sender; during quiet hours they are held and included in the next
+digest instead.
+
+### Using the chat
+
+Telegram is the primary interface. Write plain language: questions ("what needs a reply?") and
+requests ("mark the invoice thread as done", "snooze the contract thread until Friday",
+"treat news@shop.io as noise", "treat acme.com as VIP", "sync now", "send me the digest").
+State changes are local to mailmind (done/snoozed flags, sender rules); Gmail is never
+modified, and the bot confirms each change. Commands: `/digest`, `/todo`, `/sync`, `/help`.
+
+CLI equivalents: `mailmind digest [--send]`, `mailmind sync`, `mailmind triage`, `mailmind ask`.
+
+## Running: `run` vs cron
+
+Both need `ANTHROPIC_API_KEY`, the Telegram variables and a prior `mailmind auth`.
+
+- `mailmind run`: one long-running process. Every `sync.interval_minutes` it runs
+  sync → triage → alerts, sends the digest when due, and answers the chat. Errors are logged
+  and retried with backoff; Ctrl-C / SIGTERM stops it cleanly. Chat is only live while it runs.
+- `mailmind tick`: a one-shot run (sync, triage, alerts, digest if due) for cron; no chat.
+
+Cron (every 10 minutes; the digest goes out on the first tick after `digest.time`):
+
+```
+*/10 * * * * . ~/.config/mailmind/env && /path/to/uv run --project /path/to/mailmind mailmind tick >> ~/.local/state/mailmind.log 2>&1
+```
+
+systemd user unit, `~/.config/systemd/user/mailmind.service`
+(`systemctl --user enable --now mailmind`; env file holds `KEY=value` lines, mode 0600):
+
+```
+[Unit]
+Description=mailmind
+After=network-online.target
+
+[Service]
+EnvironmentFile=%h/.config/mailmind/env
+WorkingDirectory=%h/mailmind
+ExecStart=/path/to/uv run --frozen mailmind run
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target
+```
+
+launchd (macOS), `~/Library/LaunchAgents/com.mailmind.plist`
+(`launchctl load ~/Library/LaunchAgents/com.mailmind.plist`):
+
+```
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.mailmind</string>
+  <key>WorkingDirectory</key><string>/path/to/mailmind</string>
+  <key>ProgramArguments</key><array>
+    <string>/path/to/uv</string><string>run</string><string>--frozen</string>
+    <string>mailmind</string><string>run</string></array>
+  <key>EnvironmentVariables</key><dict>
+    <key>ANTHROPIC_API_KEY</key><string>...</string>
+    <key>MAILMIND_TELEGRAM_TOKEN</key><string>...</string>
+    <key>MAILMIND_TELEGRAM_CHAT_ID</key><string>...</string>
+  </dict>
+  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+</dict></plist>
+```

@@ -1,0 +1,139 @@
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from conftest import NOW, add_thread
+from mailmind import notify, state
+from mailmind.config import Settings, load_settings
+
+
+def at(hh, mm=0, day=15):
+    return datetime(2027, 1, day, hh, mm, tzinfo=timezone.utc)  # noqa: UP017
+
+
+@pytest.mark.parametrize(
+    "spec,now,expected",
+    [
+        ("22:00-07:00", at(23), True),
+        ("22:00-07:00", at(3), True),
+        ("22:00-07:00", at(7), False),
+        ("22:00-07:00", at(12), False),
+        ("22:00-07:00", at(22), True),
+        ("13:00-14:00", at(13, 30), True),
+        ("13:00-14:00", at(14), False),
+        (None, at(3), False),
+    ],
+)
+def test_in_quiet_hours(spec, now, expected):
+    assert notify.in_quiet_hours(spec, now) is expected
+
+
+def test_invalid_config_values_rejected(tmp_path):
+    cfg = tmp_path / "c.toml"
+    cfg.write_text('[notify]\nquiet_hours = "late"\n')
+    with pytest.raises(ValueError):
+        load_settings(cfg, env={})
+    cfg.write_text('[digest]\ntime = "8am"\n')
+    with pytest.raises(ValueError):
+        load_settings(cfg, env={})
+    cfg.write_text('[notify]\nmin_priority = 5\nquiet_hours = "22:00-07:00"\n')
+    s = load_settings(cfg, env={})
+    assert s.notify_min_priority == 5 and s.quiet_hours == "22:00-07:00"
+
+
+def test_digest_due_logic():
+    assert not notify.digest_due("08:00", at(7, 59), None)
+    assert notify.digest_due("08:00", at(8, 0), None)
+    assert notify.digest_due("08:00", at(15), "2027-01-14")  # catches up after downtime
+    assert not notify.digest_due("08:00", at(15), "2027-01-15")  # once per day
+
+
+def test_alert_selection(conn):
+    add_thread(conn, "hi", priority=4)
+    add_thread(conn, "lo", priority=2)
+    add_thread(conn, "vip", priority=2, sender="Boss <boss@corp.com>")
+    add_thread(conn, "seen", priority=5, notified_at=1)
+    add_thread(conn, "done", priority=5, done=1)
+    add_thread(conn, "snz", priority=5, snoozed_until=int(NOW.timestamp()) + 3600)
+    add_thread(conn, "untriaged", priority=5, triaged_at=None)
+    add_thread(conn, "noisy", priority=5, sender="spam@bad.io")
+    state.set_sender_rule(conn, "bad.io", "noise")
+    state.set_sender_rule(conn, "a@x.com", "vip")  # rule-based VIP covers "lo"
+    settings = Settings(vip_senders=("boss@corp.com",))
+    ids = {r["id"] for r, _ in notify.select_alerts(conn, settings, int(NOW.timestamp()))}
+    assert ids == {"hi", "lo", "vip"}
+
+
+def test_min_priority_setting(conn):
+    add_thread(conn, "p3", priority=3)
+    ts = int(NOW.timestamp())
+    assert notify.select_alerts(conn, Settings(notify_min_priority=3), ts)
+    assert not notify.select_alerts(conn, Settings(notify_min_priority=4), ts)
+
+
+def test_alerts_sent_once_and_marked(conn, sender):
+    add_thread(conn, "a", subject="Pay <now> & soon", priority=5)
+    add_thread(conn, "b", priority=4)
+    assert notify.send_alerts(conn, Settings(), sender, "9", NOW) == 2
+    assert len(sender.sent) == 2 and all(c == "9" for c, _ in sender.sent)
+    assert "Pay &lt;now&gt; &amp; soon" in sender.sent[0][1]
+    assert conn.execute("SELECT COUNT(*) FROM threads WHERE notified_at IS NULL").fetchone()[0] == 0
+    assert notify.send_alerts(conn, Settings(), sender, "9", NOW) == 0  # not repeated
+    assert len(sender.sent) == 2
+
+
+def test_many_alerts_are_batched(conn, sender):
+    for i in range(notify.BATCH_THRESHOLD + 1):
+        add_thread(conn, f"t{i}", priority=5)
+    assert notify.send_alerts(conn, Settings(), sender, "9", NOW) == 6
+    assert len(sender.sent) == 1 and "6 important threads" in sender.sent[0][1]
+
+
+def test_failed_send_leaves_thread_unnotified(conn):
+    add_thread(conn, "a", priority=5)
+
+    class Boom:
+        def send_message(self, *a):
+            raise RuntimeError("net")
+
+    with pytest.raises(RuntimeError):
+        notify.send_alerts(conn, Settings(), Boom(), "9", NOW)
+    assert conn.execute("SELECT notified_at FROM threads").fetchone()[0] is None
+
+
+def test_quiet_hours_hold_alerts_for_digest(conn, sender):
+    add_thread(conn, "a", subject="Held one", priority=5)
+    settings = Settings(quiet_hours="22:00-07:00")
+    night = at(23)
+    assert notify.send_alerts(conn, settings, sender, "9", night) == 0
+    assert sender.sent == []
+    row = conn.execute("SELECT notified_at, alert_held FROM threads").fetchone()
+    assert row["notified_at"] is None and row["alert_held"] == 1
+    # after quiet hours the held thread is NOT alerted separately...
+    assert notify.send_alerts(conn, settings, sender, "9", at(9)) == 0
+    # ...it goes out in the digest, which then marks it notified.
+    notify.send_digest(conn, settings, sender, "9", at(9))
+    assert "Held during quiet hours" in sender.sent[0][1] and "Held one" in sender.sent[0][1]
+    assert conn.execute("SELECT notified_at FROM threads").fetchone()[0] is not None
+
+
+def test_digest_content_and_scheduling(conn, sender):
+    add_thread(conn, "r", subject="Reply me", priority=3, category="needs-reply")
+    add_thread(conn, "x", subject="Do it", priority=3, category="needs-action", action="by Fri")
+    add_thread(conn, "f", subject="Notable", priority=3, category="fyi")
+    add_thread(conn, "n", subject="Junk", priority=1, category="noise")
+    add_thread(conn, "d", subject="Finished", category="needs-reply", done=1)
+    settings = Settings()
+    assert notify.send_digest_if_due(conn, settings, sender, "9", NOW)
+    text = sender.sent[0][1]
+    assert "1 to reply · 1 to act on · 1 notable FYI" in text
+    assert "Reply me" in text and "Do it" in text and "Action: by Fri" in text
+    assert "Notable" in text and "Junk" not in text and "Finished" not in text
+    assert not notify.send_digest_if_due(conn, settings, sender, "9", NOW + timedelta(hours=1))
+    assert notify.send_digest_if_due(conn, settings, sender, "9", NOW + timedelta(days=1))
+    assert len(sender.sent) == 2
+
+
+def test_on_demand_digest_does_not_consume_the_daily_one(conn, sender):
+    notify.send_digest(conn, Settings(), sender, "9", NOW)
+    assert notify.send_digest_if_due(conn, Settings(), sender, "9", NOW)

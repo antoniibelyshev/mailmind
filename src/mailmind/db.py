@@ -61,6 +61,16 @@ MIGRATIONS: list[str] = [
         VALUES (new.rowid, new.subject, new.from_addr, new.body_text);
     END;
     """,
+    """
+    ALTER TABLE threads ADD COLUMN done INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE threads ADD COLUMN snoozed_until INTEGER;
+    ALTER TABLE threads ADD COLUMN alert_held INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE sender_rules (
+        pattern TEXT PRIMARY KEY,
+        rule TEXT NOT NULL CHECK (rule IN ('vip', 'noise')),
+        created_at INTEGER NOT NULL
+    );
+    """,
 ]
 
 
