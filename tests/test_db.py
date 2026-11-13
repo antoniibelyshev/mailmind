@@ -20,3 +20,7 @@ def test_connect_creates_file_and_keeps_data(tmp_path):
     conn.close()
     conn = db.connect(path)
     assert conn.execute("SELECT value FROM sync_state").fetchone()[0] == "1"
+
+
+def test_connect_uses_wal_so_the_cycle_thread_does_not_block_chat_reads(conn):
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"

@@ -299,7 +299,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             client,
             chat_id,
             llm,
-            lambda: pipeline.cycle().summary(),
+            pipeline.sync_now,
             gmail_search=search,
         )
 
@@ -307,7 +307,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             raise KeyboardInterrupt
 
         signal.signal(signal.SIGTERM, _terminate)
-        logging.getLogger("mailmind.run").info("mailmind running; Ctrl-C to stop")
+        logging.getLogger("mailmind.run").info(
+            "mailmind running; chat is live, the first sync runs in the background; Ctrl-C to stop"
+        )
         try:
             runner.run_loop(bot, pipeline, client, settings)
         except KeyboardInterrupt:

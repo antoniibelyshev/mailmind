@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 
-from . import notify, triage
+from . import db, notify, triage
 from .bot import Bot
 from .config import Settings
 from .llm import make_llm
@@ -20,6 +22,7 @@ from .telegram import TelegramClient, TelegramError
 log = logging.getLogger("mailmind.run")
 
 MAX_BACKOFF_SECONDS = 3600
+SYNC_BUSY = "A sync is already running; new mail will be alerted when it finishes."
 
 
 def _now() -> datetime:
@@ -57,6 +60,13 @@ class Pipeline:
         self.sender = sender
         self.chat_id = chat_id
         self.clock = clock
+        self._cycle_lock = threading.Lock()  # at most one cycle at a time, across threads
+        # read here: `conn` may only be used on the thread that created it
+        self._db_file = conn.execute("PRAGMA database_list").fetchone()[2]
+
+    def open_conn(self) -> sqlite3.Connection:
+        """A new connection to the same database file, for use on another thread."""
+        return db.connect(Path(self._db_file))
 
     def _guard(self, name: str, result: CycleResult, fn: Callable[[], str]) -> None:
         try:
@@ -65,19 +75,41 @@ class Pipeline:
             log.exception("%s failed", name)
             result.errors.append(f"{name} failed: {type(exc).__name__}: {str(exc)[:200]}")
 
-    def cycle(self) -> CycleResult:
-        """One sync → triage → alerts pass. Each step is isolated from the others' failures."""
+    def cycle(self, conn: sqlite3.Connection | None = None) -> CycleResult:
+        """One sync → triage → alerts pass; waits if another cycle is running.
+
+        `conn` overrides the pipeline's connection (a cycle on another thread needs its own).
+        """
+        with self._cycle_lock:
+            return self._cycle(conn or self.conn)
+
+    def try_cycle(self, conn: sqlite3.Connection | None = None) -> CycleResult | None:
+        """Like `cycle`, but return None at once if another cycle is running."""
+        if not self._cycle_lock.acquire(blocking=False):
+            return None
+        try:
+            return self._cycle(conn or self.conn)
+        finally:
+            self._cycle_lock.release()
+
+    def sync_now(self) -> str:
+        """Chat-triggered cycle: never overlaps a scheduled one, says so instead."""
+        result = self.try_cycle()
+        return SYNC_BUSY if result is None else result.summary()
+
+    def _cycle(self, conn: sqlite3.Connection) -> CycleResult:
+        """Each step is isolated from the others' failures."""
         result = CycleResult()
 
         def do_sync() -> str:
-            r = self.sync_fn(self.conn)
+            r = self.sync_fn(conn)
             return (
                 f"Sync ({r.mode}): {r.fetched} fetched, {r.changed_threads} threads changed, "
                 f"{r.deleted} deleted."
             )
 
         def do_triage() -> str:
-            run = self.triage_fn(self.conn)
+            run = self.triage_fn(conn)
             msg = f"Triaged {run.done} thread(s), {run.failed} failed."
             reasons = "; ".join(f"{n}x {m}" for m, n in run.reasons())
             return f"{msg} Reasons: {reasons}" if reasons else msg
@@ -85,9 +117,7 @@ class Pipeline:
         def do_alerts() -> str:
             if self.sender is None or self.chat_id is None:
                 return "Alerts skipped: Telegram is not configured."
-            n = notify.send_alerts(
-                self.conn, self.settings, self.sender, self.chat_id, self.clock()
-            )
+            n = notify.send_alerts(conn, self.settings, self.sender, self.chat_id, self.clock())
             return f"Alerts sent: {n}."
 
         self._guard("sync", result, do_sync)
@@ -150,6 +180,59 @@ def next_delay(base_seconds: int, failures: int) -> float:
     return min(base_seconds * 2**failures, max(base_seconds, MAX_BACKOFF_SECONDS))
 
 
+class CycleWorker:
+    """Runs scheduled cycles on a background daemon thread, one at a time.
+
+    The thread opens its own DB connection (sqlite3 connections are per-thread). It is a daemon
+    so Ctrl-C/SIGTERM never waits for a slow triage to finish; an interrupted cycle only loses
+    uncommitted work, which the next cycle redoes.
+    """
+
+    def __init__(self, pipeline: Pipeline) -> None:
+        self.pipeline = pipeline
+        self._thread: threading.Thread | None = None
+        self._result: CycleResult | None = None
+
+    @property
+    def busy(self) -> bool:
+        """A cycle was started and its result has not been taken yet."""
+        return self._thread is not None
+
+    def start(self) -> bool:
+        if self.busy:
+            return False
+        self._result = None
+        self._thread = threading.Thread(target=self._run, name="mailmind-cycle", daemon=True)
+        self._thread.start()
+        return True
+
+    def _run(self) -> None:
+        log.info("cycle started")
+        try:
+            conn = self.pipeline.open_conn()
+        except Exception as exc:
+            log.exception("cycle could not open the database")
+            result = CycleResult(errors=[f"database failed: {type(exc).__name__}: {exc}"])
+        else:
+            try:
+                result = self.pipeline.cycle(conn)
+            finally:
+                conn.close()
+        log.info("cycle finished: %s", result.summary())
+        self._result = result
+
+    def take_result(self) -> CycleResult | None:
+        """The finished cycle's result (once), or None while it runs or when none was started."""
+        if self._thread is None or self._thread.is_alive():
+            return None
+        self._thread = None
+        return self._result or CycleResult(errors=["cycle crashed"])
+
+    def join(self, timeout: float | None = None) -> None:
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+
 def run_loop(
     bot: Bot,
     pipeline: Pipeline,
@@ -160,21 +243,29 @@ def run_loop(
     monotonic: Callable[[], float] = time.monotonic,
     stop: Callable[[], bool] = lambda: False,
     poll_timeout: int = 25,
+    worker: CycleWorker | None = None,
 ) -> None:
-    """Run until `stop()` (or KeyboardInterrupt): scheduled cycles, digest, Telegram polling."""
+    """Run until `stop()` (or KeyboardInterrupt): Telegram polling and the digest on this
+    thread, scheduled cycles on a background `CycleWorker`, so the chat stays responsive."""
+    worker = worker or CycleWorker(pipeline)
     base = max(1, settings.sync_interval_minutes) * 60
     next_cycle = 0.0
     cycle_failures = telegram_failures = 0
     offset: int | None = None
     while not stop():
-        if monotonic() >= next_cycle:
-            result = pipeline.cycle()
+        result = worker.take_result()
+        if result is not None:
             cycle_failures = cycle_failures + 1 if result.failed else 0
             next_cycle = monotonic() + next_delay(base, cycle_failures)
             if result.failed:
                 log.warning("cycle had errors; next attempt in %ss", int(next_cycle - monotonic()))
+        if not worker.busy and monotonic() >= next_cycle:
+            worker.start()
         pipeline.digest_if_due()
-        timeout = max(1, min(poll_timeout, int(next_cycle - monotonic())))
+        if worker.busy:
+            timeout = poll_timeout
+        else:
+            timeout = max(1, min(poll_timeout, int(next_cycle - monotonic())))
         try:
             updates = client.get_updates(offset, timeout)
             telegram_failures = 0

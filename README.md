@@ -126,8 +126,12 @@ reads `~/.config/mailmind/env` itself (see Configuration), so the `EnvironmentFi
 sourcing below are optional when the secrets are in that file.
 
 - `mailmind run`: one long-running process. Every `sync.interval_minutes` it runs
-  sync → triage → alerts, sends the digest when due, and answers the chat. Errors are logged
-  and retried with backoff; Ctrl-C / SIGTERM stops it cleanly. Chat is only live while it runs.
+  sync → triage → alerts, sends the digest when due, and answers the chat. The cycle runs in
+  the background (starting right away), so the chat answers while a sync or triage is in
+  progress; each cycle logs `cycle started` and `cycle finished: <summary>`. A `/sync` (or
+  "sync now") during a running cycle replies that a sync is already running instead of
+  starting a second one. Errors are logged and retried with backoff; Ctrl-C / SIGTERM stops
+  it cleanly without waiting for a running cycle. Chat is only live while it runs.
 - `mailmind tick`: a one-shot run (sync, triage, alerts, digest if due) for cron; no chat.
 
 Cron (every 10 minutes; the digest goes out on the first tick after `digest.time`):
