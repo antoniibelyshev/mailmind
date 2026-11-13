@@ -58,8 +58,11 @@ def cmd_auth(args: argparse.Namespace) -> int:
 
 def cmd_sync(args: argparse.Namespace) -> int:
     from .gmail import AuthError, RestGmailClient, load_credentials
-    from .sync import run_sync
+    from .sync import run_backfill, run_sync
 
+    if args.backfill is not None and args.backfill < 1:
+        print("error: --backfill must be a positive number of days", file=sys.stderr)
+        return 2
     settings = load_settings(resolve_config_path(args.config, os.environ))
     try:
         creds = load_credentials(settings.credentials_file, settings.token_path, interactive=False)
@@ -68,9 +71,23 @@ def cmd_sync(args: argparse.Namespace) -> int:
         return 1
     conn = db.connect(settings.db_path)
     try:
-        result = run_sync(conn, RestGmailClient.from_credentials(creds), settings.backfill_days)
+        client = RestGmailClient.from_credentials(creds)
+        if args.backfill is not None:
+            result = run_backfill(conn, client, args.backfill)
+        else:
+            result = run_sync(conn, client, settings.backfill_days)
     finally:
         conn.close()
+    if args.backfill is not None:
+        print(
+            f"Backfill ({args.backfill} days): {result.fetched} messages fetched, "
+            f"{result.changed_threads} new threads (never alerted)"
+        )
+        print(
+            f"Triage handles {settings.triage_batch_limit} threads per run: use "
+            "`mailmind triage --limit N` or the run loop to drain the rest."
+        )
+        return 0
     print(
         f"Sync ({result.mode}): {result.fetched} messages fetched, "
         f"{result.changed_threads} threads changed, {result.deleted} deleted"
@@ -286,6 +303,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_auth = sub.add_parser("auth", help="authorize read-only Gmail access (opens a browser)")
     p_auth.set_defaults(func=cmd_auth)
     p_sync = sub.add_parser("sync", help="sync Gmail into the local database")
+    p_sync.add_argument(
+        "--backfill",
+        type=int,
+        metavar="DAYS",
+        help="also pull not-yet-stored mail of the last DAYS days for triage (no alerts)",
+    )
     p_sync.set_defaults(func=cmd_sync)
     p_triage = sub.add_parser("triage", help="classify untriaged threads with Claude")
     p_triage.add_argument("--limit", type=int, help="max threads this run (default: config)")
