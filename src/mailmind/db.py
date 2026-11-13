@@ -98,5 +98,8 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")  # tolerate a concurrent writer (e.g. `mailmind run`)
+    # WAL: in `run` the chat thread and the cycle thread use their own connections; with WAL
+    # readers and the writer never block each other, only two writers wait (busy_timeout).
+    conn.execute("PRAGMA journal_mode = WAL")
     migrate(conn)
     return conn
