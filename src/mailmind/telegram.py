@@ -85,6 +85,9 @@ class TelegramClient:
             raise TelegramError(f"{method} rejected: {desc}")
         return data.get("result")
 
+    def get_me(self) -> dict[str, Any]:
+        return self.call("getMe", {}) or {}
+
     def get_updates(self, offset: int | None = None, timeout: int = 25) -> list[dict[str, Any]]:
         payload: dict[str, Any] = {"timeout": timeout, "allowed_updates": ["message"]}
         if offset is not None:

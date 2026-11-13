@@ -68,3 +68,41 @@ def test_llm_section(tmp_path):
     cfg.write_text('[llm]\nbackend = "bogus"\n')
     with pytest.raises(ValueError):
         load_settings(cfg, env={})
+
+
+def test_env_file_fallback_and_precedence(tmp_path):
+    from mailmind.config import load_settings
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("")
+    (tmp_path / "env").write_text(
+        "# comment\n\nexport MAILMIND_TELEGRAM_TOKEN='file-tok'\n"
+        'MAILMIND_TELEGRAM_CHAT_ID="99"\nANTHROPIC_API_KEY=file-key\nbroken line\n'
+    )
+    s = load_settings(cfg, env={"ANTHROPIC_API_KEY": "real-key"})
+    assert s.secrets.telegram_token == "file-tok"
+    assert s.secrets.telegram_chat_id == "99"
+    assert s.secrets.anthropic_api_key == "real-key"  # real env wins
+    assert s.env_file == tmp_path / "env"
+
+
+def test_env_file_missing_is_fine(tmp_path):
+    from mailmind.config import load_settings
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("")
+    assert load_settings(cfg, env={}).secrets.telegram_token is None
+
+
+def test_update_env_file_updates_keys_keeps_lines_and_is_0600(tmp_path):
+    from mailmind.config import update_env_file
+
+    path = tmp_path / "sub" / "env"
+    path.parent.mkdir()
+    path.write_text("# mine\nFOO=bar\nexport MAILMIND_TELEGRAM_TOKEN=old\n")
+    update_env_file(path, {"MAILMIND_TELEGRAM_TOKEN": "new", "MAILMIND_TELEGRAM_CHAT_ID": "5"})
+    assert path.read_text() == (
+        "# mine\nFOO=bar\nMAILMIND_TELEGRAM_TOKEN=new\nMAILMIND_TELEGRAM_CHAT_ID=5\n"
+    )
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert [p.name for p in path.parent.iterdir()] == ["env"]

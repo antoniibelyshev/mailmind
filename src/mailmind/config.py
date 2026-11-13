@@ -33,7 +33,8 @@ def parse_mcp_allow(values) -> tuple[str, ...]:
 
 
 EXAMPLE_CONFIG = """\
-# mailmind configuration. Secrets do NOT go here; set them as environment variables:
+# mailmind configuration. Secrets do NOT go here; set them as environment variables or in the
+# env file next to this file (KEY=value lines; `mailmind telegram-setup` writes it):
 #   ANTHROPIC_API_KEY, MAILMIND_TELEGRAM_TOKEN, MAILMIND_TELEGRAM_CHAT_ID
 
 # Where the SQLite database and Gmail token live.
@@ -101,6 +102,7 @@ class Settings:
     llm_backend: str = "auto"
     claude_path: str | None = None
     mcp_allow: tuple[str, ...] = ()
+    env_file: Path = field(default_factory=lambda: DEFAULT_CONFIG_PATH.expanduser().parent / "env")
 
     @property
     def db_path(self) -> Path:
@@ -137,6 +139,68 @@ def resolve_config_path(cli_path: str | os.PathLike[str] | None, env: Mapping[st
     return Path(raw).expanduser()
 
 
+def env_file_path(config_path: Path) -> Path:
+    """The secrets env file sits next to the config file (default ~/.config/mailmind/env)."""
+    return config_path.parent / "env"
+
+
+def parse_env_file(text: str) -> dict[str, str]:
+    """Parse simple KEY=value lines: skips blanks and #comments, strips `export ` and quotes."""
+    out: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        key, sep, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if not sep or not key:
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        out[key] = value
+    return out
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    try:
+        return parse_env_file(path.read_text())
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+
+
+def update_env_file(path: Path, updates: Mapping[str, str]) -> None:
+    """Set KEY=value lines, keeping all other lines; atomic, created with mode 0600."""
+    try:
+        lines = path.read_text().splitlines()
+    except FileNotFoundError:
+        lines = []
+    remaining = dict(updates)
+    out: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("export "):
+            stripped = stripped[len("export ") :].lstrip()
+        key = stripped.partition("=")[0].strip()
+        if not stripped.startswith("#") and key in remaining:
+            out.append(f"{key}={remaining.pop(key)}")
+        else:
+            out.append(line)
+    out.extend(f"{k}={v}" for k, v in remaining.items())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write("\n".join(out) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def load_settings(
     path: str | os.PathLike[str] | None = None, env: Mapping[str, str] | None = None
 ) -> Settings:
@@ -154,10 +218,16 @@ def load_settings(
     notify = data.get("notify", {})
     llm = data.get("llm", {})
     mcp = data.get("mcp", {})
+    env_file = env_file_path(cfg_path)
+    file_env = read_env_file(env_file)  # fallback only: real environment variables win
+
+    def secret(name: str) -> str | None:
+        return env.get(name) or file_env.get(name) or None
+
     secrets = Secrets(
-        anthropic_api_key=env.get("ANTHROPIC_API_KEY") or None,
-        telegram_token=env.get("MAILMIND_TELEGRAM_TOKEN") or None,
-        telegram_chat_id=env.get("MAILMIND_TELEGRAM_CHAT_ID") or None,
+        anthropic_api_key=secret("ANTHROPIC_API_KEY"),
+        telegram_token=secret("MAILMIND_TELEGRAM_TOKEN"),
+        telegram_chat_id=secret("MAILMIND_TELEGRAM_CHAT_ID"),
     )
     digest_time = str(digest.get("time", defaults.digest_time))
     quiet_hours = str(notify["quiet_hours"]).strip() if notify.get("quiet_hours") else None
@@ -190,4 +260,5 @@ def load_settings(
         llm_backend=backend,
         claude_path=claude_path,
         mcp_allow=parse_mcp_allow(mcp.get("allow", ())),
+        env_file=env_file,
     )

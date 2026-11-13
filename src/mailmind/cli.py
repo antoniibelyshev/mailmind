@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import html
 import logging
 import os
@@ -21,6 +22,7 @@ from .config import (
     load_settings,
     parse_mcp_allow,
     resolve_config_path,
+    update_env_file,
 )
 from .llm import LLM, LLMError, make_llm
 from .telegram import TelegramClient, TelegramError
@@ -183,14 +185,45 @@ def cmd_digest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _pick_chat(chats: dict[int, str]) -> int | None:
+    """Choose one of the seen chats; None when several and not interactive or invalid choice."""
+    ids = list(chats)
+    if len(ids) == 1:
+        return ids[0]
+    if not sys.stdin.isatty():
+        return None
+    for n, cid in enumerate(ids, 1):
+        print(f"  {n}) {cid}  {chats[cid]}".rstrip())
+    try:
+        choice = int(input(f"Which chat should mailmind use? [1-{len(ids)}]: ").strip())
+    except (ValueError, EOFError):
+        return None
+    return ids[choice - 1] if 1 <= choice <= len(ids) else None
+
+
 def cmd_telegram_setup(args: argparse.Namespace) -> int:
     settings = load_settings(args.config)
-    client = _telegram_client(settings, need_chat=False)
-    if client is None:
+    token = settings.secrets.telegram_token
+    if not token:
+        try:
+            token = getpass.getpass("Telegram bot token (input hidden): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print(file=sys.stderr)
+            token = ""
+        if not token:
+            print("error: no bot token given (see README, Telegram setup)", file=sys.stderr)
+            return 1
+    client = TelegramClient(token)
+    try:
+        bot = client.get_me()
+    except TelegramError as exc:
+        print(f"error: the bot token was not accepted ({exc})", file=sys.stderr)
         return 1
+    if bot.get("username"):
+        print(f"Bot: @{bot['username']}")
     print(f"Send any message to your bot now (waiting up to {args.wait}s; Ctrl-C to stop)...")
     deadline = time.monotonic() + args.wait
-    seen: set[int] = set()
+    seen: dict[int, str] = {}
     offset = None
     try:
         while time.monotonic() < deadline:
@@ -198,9 +231,9 @@ def cmd_telegram_setup(args: argparse.Namespace) -> int:
                 offset = upd.get("update_id", 0) + 1
                 chat = (upd.get("message") or {}).get("chat") or {}
                 if chat.get("id") is not None and chat["id"] not in seen:
-                    seen.add(chat["id"])
                     who = chat.get("title") or chat.get("username") or chat.get("first_name") or ""
-                    print(f"chat id: {chat['id']}  ({chat.get('type', '?')} {who})".rstrip())
+                    seen[chat["id"]] = f"({chat.get('type', '?')} {who})".replace(" )", ")")
+                    print(f"chat id: {chat['id']}  {seen[chat['id']]}".rstrip())
     except KeyboardInterrupt:
         pass
     except TelegramError as exc:
@@ -209,7 +242,20 @@ def cmd_telegram_setup(args: argparse.Namespace) -> int:
     if not seen:
         print("No messages received.")
         return 1
-    print("Set MAILMIND_TELEGRAM_CHAT_ID to the chat id above.")
+    chat_id = _pick_chat(seen)
+    if chat_id is None:
+        print("Several chats seen; set MAILMIND_TELEGRAM_CHAT_ID to the one to use.")
+        return 0
+    env_file = settings.env_file
+    if sys.stdin.isatty():
+        answer = input(f"Save the token and chat id {chat_id} to {env_file}? [Y/n] ")
+        if answer.strip().lower() not in ("", "y", "yes"):
+            print(f"Not saved. Set MAILMIND_TELEGRAM_CHAT_ID={chat_id} yourself.")
+            return 0
+    update_env_file(
+        env_file, {"MAILMIND_TELEGRAM_TOKEN": token, "MAILMIND_TELEGRAM_CHAT_ID": str(chat_id)}
+    )
+    print(f"Saved MAILMIND_TELEGRAM_TOKEN and MAILMIND_TELEGRAM_CHAT_ID to {env_file} (mode 0600).")
     return 0
 
 
@@ -322,7 +368,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_digest = sub.add_parser("digest", help="print the daily digest (or send it to Telegram)")
     p_digest.add_argument("--send", action="store_true", help="send it to the Telegram chat")
     p_digest.set_defaults(func=cmd_digest)
-    p_setup = sub.add_parser("telegram-setup", help="print chat ids of messages sent to the bot")
+    p_setup = sub.add_parser(
+        "telegram-setup",
+        help="set up the Telegram bot: check the token, find the chat id, save both",
+    )
     p_setup.add_argument("--wait", type=int, default=60, help="seconds to wait (default 60)")
     p_setup.set_defaults(func=cmd_telegram_setup)
     p_tick = sub.add_parser("tick", help="one-shot run for cron: sync, triage, alerts, digest")
