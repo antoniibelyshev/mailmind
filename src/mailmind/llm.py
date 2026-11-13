@@ -156,13 +156,25 @@ CHAT_SCHEMA: dict[str, Any] = {
 }
 
 
+EXCERPT_CHARS = 200
+
+
+def _excerpt(text: str | None, limit: int = EXCERPT_CHARS) -> str:
+    """Short single-line excerpt of CLI output for error messages (never the prompt)."""
+    text = " ".join((text or "").split())
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
 def _classify_failure(text: str) -> str:
     low = text.lower()
     if "not logged in" in low or "/login" in low or "authentication" in low:
         return "Claude Code is not logged in (run `claude` once and log in)"
     if "usage limit" in low or "rate limit" in low or "limit reached" in low:
         return "Claude usage limit reached"
-    return "Claude Code reported an error"
+    excerpt = _excerpt(text)
+    return (
+        f"Claude Code reported an error: {excerpt}" if excerpt else "Claude Code reported an error"
+    )
 
 
 _ENV_TOKEN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.DOTALL)
@@ -240,7 +252,9 @@ class ClaudeCodeLLM:
             env = None
         if not isinstance(env, dict):
             if res.returncode != 0:
-                raise LLMError(f"claude exited with status {res.returncode}")
+                detail = _excerpt(res.stderr)
+                suffix = f": {detail}" if detail else ""
+                raise LLMError(f"claude exited with status {res.returncode}{suffix}")
             raise LLMError("claude returned unparsable output")
         if res.returncode != 0 or env.get("is_error"):
             detail = env.get("result") if isinstance(env.get("result"), str) else ""

@@ -1,10 +1,12 @@
+import argparse
 import json
 
 import pytest
 
 from mailmind import db, triage
 from mailmind.cli import cmd_triage, main
-from mailmind.config import Settings
+from mailmind.config import Settings, load_settings
+from mailmind.llm import LLMError
 
 GOOD = {
     "category": "needs-reply",
@@ -47,10 +49,14 @@ def conn(tmp_path):
     return c
 
 
+def _counts(run):
+    return (run.done, run.failed)
+
+
 def test_triage_stores_results_and_prompt(conn):
     llm = FakeLLM(GOOD)
     settings = Settings(about_me="I am the CTO")
-    assert triage.triage_pending(conn, llm, settings) == (2, 0)
+    assert _counts(triage.triage_pending(conn, llm, settings)) == (2, 0)
     row = conn.execute("SELECT * FROM threads WHERE id='t1'").fetchone()
     assert (row["category"], row["priority"], row["needs_reply"]) == ("needs-reply", 3, 1)
     assert row["summary"] == GOOD["summary"] and row["triaged_at"]
@@ -65,25 +71,25 @@ def test_only_untriaged_and_previous_state_used(conn):
     conn.execute("UPDATE threads SET triaged_at=1 WHERE id='t2'")
     conn.execute("UPDATE threads SET state_json='PREVSTATE' WHERE id='t1'")
     llm = FakeLLM(GOOD)
-    assert triage.triage_pending(conn, llm, Settings()) == (1, 0)
+    assert _counts(triage.triage_pending(conn, llm, Settings())) == (1, 0)
     assert len(llm.calls) == 1 and "PREVSTATE" in llm.calls[0]["user"]
-    assert triage.triage_pending(conn, llm, Settings()) == (0, 0)
+    assert _counts(triage.triage_pending(conn, llm, Settings())) == (0, 0)
 
 
 def test_limit(conn):
     llm = FakeLLM(GOOD)
-    assert triage.triage_pending(conn, llm, Settings(), limit=1) == (1, 0)
+    assert _counts(triage.triage_pending(conn, llm, Settings(), limit=1)) == (1, 0)
 
 
 def test_invalid_then_valid_retries_once(conn):
     llm = FakeLLM({"category": "bogus"}, GOOD)
-    assert triage.triage_pending(conn, llm, Settings(), limit=1) == (1, 0)
+    assert _counts(triage.triage_pending(conn, llm, Settings(), limit=1)) == (1, 0)
     assert len(llm.calls) == 2
 
 
 def test_invalid_twice_leaves_untriaged(conn):
     llm = FakeLLM({"category": "fyi", "priority": 9})
-    assert triage.triage_pending(conn, llm, Settings()) == (0, 2)
+    assert _counts(triage.triage_pending(conn, llm, Settings())) == (0, 2)
     assert conn.execute("SELECT COUNT(*) FROM threads WHERE triaged_at IS NULL").fetchone()[0] == 2
 
 
@@ -150,3 +156,49 @@ def test_cli_triage_without_api_key(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("mailmind.llm.shutil.which", lambda name: None)  # no real claude
     assert main(["triage"]) == 1
     assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
+
+
+class FailingLLM:
+    def __init__(self, exc):
+        self.exc, self.calls = exc, 0
+
+    def complete_json(self, **kw):
+        self.calls += 1
+        raise self.exc
+
+
+def test_failure_reasons_aggregated_and_logged(conn, caplog):
+    run = triage.triage_pending(conn, FailingLLM(LLMError("boom: not logged in")), Settings())
+    assert (run.done, run.failed) == (0, 2)
+    assert run.reasons() == [("boom: not logged in", 2)]
+    assert "thread t1: boom: not logged in" in caplog.text
+    assert "SECRET-BODY" not in caplog.text
+
+
+def test_stops_early_after_identical_failures(conn):
+    llm = FailingLLM(LLMError("same"))
+    run = triage.triage_pending(conn, llm, Settings(), stop_after_identical=2)
+    assert llm.calls == 2 and run.failed == 2
+    conn.execute("UPDATE threads SET triaged_at = NULL")
+    conn.execute("INSERT INTO threads (id, subject, last_message_at) VALUES ('t3','x',0)")
+    conn.commit()
+    llm = FailingLLM(LLMError("same"))
+    triage.triage_pending(conn, llm, Settings(), stop_after_identical=2)
+    assert llm.calls == 2  # third thread never attempted
+
+
+def test_cli_triage_prints_reasons(conn, tmp_path, capsys):
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(f'data_dir = "{tmp_path}"\n')
+    args = argparse.Namespace(config=str(cfg), limit=None)
+    # conn fixture db lives at tmp_path/t.db; use the configured db path instead
+    settings = load_settings(str(cfg))
+    c = db.connect(settings.db_path)
+    c.execute("INSERT INTO threads (id, subject, last_message_at) VALUES ('a','s',1)")
+    c.execute("INSERT INTO threads (id, subject, last_message_at) VALUES ('b','s',2)")
+    c.commit()
+    c.close()
+    assert cmd_triage(args, FailingLLM(LLMError("Claude Code reported an error: x"))) == 1
+    cap = capsys.readouterr()
+    assert "Triaged 0 thread(s), 2 failed." in cap.out
+    assert "  2x Claude Code reported an error: x" in cap.err
