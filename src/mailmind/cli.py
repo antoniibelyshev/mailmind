@@ -84,14 +84,16 @@ def cmd_triage(args: argparse.Namespace, llm: LLM | None = None) -> int:
     try:
         if llm is None:
             llm = make_llm(settings)
-        done, failed = triage.triage_pending(conn, llm, settings, args.limit)
+        run = triage.triage_pending(conn, llm, settings, args.limit, stop_after_identical=2)
     except LLMError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     finally:
         conn.close()
-    print(f"Triaged {done} thread(s), {failed} failed.")
-    return 1 if failed and not done else 0
+    print(f"Triaged {run.done} thread(s), {run.failed} failed.")
+    for reason, n in run.reasons():
+        print(f"  {n}x {reason}", file=sys.stderr)
+    return 1 if run.failed and not run.done else 0
 
 
 def cmd_ask(args: argparse.Namespace, llm: LLM | None = None) -> int:

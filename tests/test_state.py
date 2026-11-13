@@ -8,6 +8,10 @@ from mailmind.config import Settings
 from mailmind.llm import ChatTurn
 
 
+def _counts(run):
+    return (run.done, run.failed)
+
+
 def test_done_and_reopen_hide_from_open_items(conn):
     add_thread(conn, "t1")
     assert [r["id"] for r in assistant.list_open_items(conn, "reply")] == ["t1"]
@@ -72,7 +76,7 @@ def test_triage_reads_sender_rules(conn):
     add_thread(conn, "plain", sender="x@y.com", triaged_at=None, done=1)
     state.set_sender_rule(conn, "boss@corp.com", "vip")
     state.set_sender_rule(conn, "bad.io", "noise")
-    assert triage.triage_pending(conn, TriageLLM(), Settings()) == (3, 0)
+    assert _counts(triage.triage_pending(conn, TriageLLM(), Settings())) == (3, 0)
     rows = {r["id"]: r for r in conn.execute("SELECT * FROM threads")}
     assert rows["vip"]["priority"] == 4  # VIP bump from the local rule
     assert (rows["noise"]["category"], rows["noise"]["priority"]) == ("noise", 1)

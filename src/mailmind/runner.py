@@ -45,7 +45,7 @@ class Pipeline:
         settings: Settings,
         conn: sqlite3.Connection,
         sync_fn: Callable[[sqlite3.Connection], SyncResult],
-        triage_fn: Callable[[sqlite3.Connection], tuple[int, int]],
+        triage_fn: Callable[[sqlite3.Connection], triage.TriageRun],
         sender: Sender | None = None,
         chat_id: str | None = None,
         clock: Callable[[], datetime] = _now,
@@ -77,8 +77,10 @@ class Pipeline:
             )
 
         def do_triage() -> str:
-            done, failed = self.triage_fn(self.conn)
-            return f"Triaged {done} thread(s), {failed} failed."
+            run = self.triage_fn(self.conn)
+            msg = f"Triaged {run.done} thread(s), {run.failed} failed."
+            reasons = "; ".join(f"{n}x {m}" for m, n in run.reasons())
+            return f"{msg} Reasons: {reasons}" if reasons else msg
 
         def do_alerts() -> str:
             if self.sender is None or self.chat_id is None:
@@ -134,7 +136,7 @@ def build_pipeline(
         creds = load_credentials(settings.credentials_file, settings.token_path, interactive=False)
         return run_sync(c, RestGmailClient.from_credentials(creds), settings.backfill_days)
 
-    def triage_fn(c: sqlite3.Connection) -> tuple[int, int]:
+    def triage_fn(c: sqlite3.Connection) -> triage.TriageRun:
         llm = make_llm(settings)
         return triage.triage_pending(c, llm, settings)
 

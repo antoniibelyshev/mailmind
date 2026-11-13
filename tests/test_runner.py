@@ -4,6 +4,7 @@ from mailmind.bot import Bot
 from mailmind.config import Settings
 from mailmind.sync import SyncResult
 from mailmind.telegram import TelegramError
+from mailmind.triage import TriageRun
 
 
 def pipeline(conn, sender, sync=None, triage=None, chat="9", settings=None):
@@ -11,7 +12,7 @@ def pipeline(conn, sender, sync=None, triage=None, chat="9", settings=None):
         settings or Settings(),
         conn,
         sync or (lambda c: SyncResult("incremental", 2, 1, 0)),
-        triage or (lambda c: (1, 0)),
+        triage or (lambda c: TriageRun(1, 0)),
         sender,
         chat,
         clock=lambda: NOW,
@@ -25,7 +26,7 @@ def test_tick_runs_sync_triage_alerts_and_digest(conn, sender):
         conn,
         sender,
         sync=lambda c: order.append("sync") or SyncResult("incremental", 2, 1, 0),
-        triage=lambda c: order.append("triage") or (1, 0),
+        triage=lambda c: order.append("triage") or TriageRun(1, 0),
     )
     res = p.tick()
     assert order == ["sync", "triage"] and not res.failed

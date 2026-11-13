@@ -160,3 +160,18 @@ def test_auto_selection(monkeypatch):
     )
     with pytest.raises(LLMError):
         make_llm(settings("api"), which=lambda n: "/bin/claude")
+
+
+def test_error_excerpts_are_truncated_and_actionable():
+    long = "E" * 500
+    with pytest.raises(LLMError) as e:
+        llm(Fake(envelope(is_error=True, result=long))).complete_json(
+            model="m", system="s", user="SECRET MAIL", tool_name="t", schema={}
+        )
+    msg = str(e.value)
+    assert msg.startswith("Claude Code reported an error: EEE") and len(msg) < 260
+    assert "SECRET" not in msg
+    with pytest.raises(LLMError, match="status 2: bad model"):
+        llm(Fake(ProcResult(2, "not json", "bad\nmodel"))).complete_json(
+            model="m", system="s", user="u", tool_name="t", schema={}
+        )
