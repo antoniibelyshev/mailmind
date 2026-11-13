@@ -13,6 +13,25 @@ CONFIG_ENV = "MAILMIND_CONFIG"
 DEFAULT_CONFIG_PATH = Path("~/.config/mailmind/config.toml")
 DEFAULT_DATA_DIR = Path("~/.local/share/mailmind")
 
+MCP_CAPABILITIES = ("state", "gmail")
+
+
+def parse_mcp_allow(values) -> tuple[str, ...]:
+    """Validate MCP capability names (state, gmail); returns them de-duplicated, in order."""
+    if isinstance(values, str):
+        values = [values]
+    out: list[str] = []
+    for v in values:
+        name = str(v).strip().lower()
+        if name not in MCP_CAPABILITIES:
+            raise ValueError(
+                f"unknown MCP capability {v!r}, expected one of: {', '.join(MCP_CAPABILITIES)}"
+            )
+        if name not in out:
+            out.append(name)
+    return tuple(out)
+
+
 EXAMPLE_CONFIG = """\
 # mailmind configuration. Secrets do NOT go here; set them as environment variables:
 #   ANTHROPIC_API_KEY, MAILMIND_TELEGRAM_TOKEN, MAILMIND_TELEGRAM_CHAT_ID
@@ -44,6 +63,12 @@ EXAMPLE_CONFIG = """\
 [notify]
 # min_priority = 4              # alert on threads with priority >= this (or from a VIP)
 # quiet_hours = "22:00-07:00"   # hold alerts for the digest during this local-time window
+
+[mcp]
+# Extra capabilities for `mailmind mcp` (the read-only base is always on). `--allow` replaces this.
+# "state": mark_done, snooze, set_sender_rule (mailmind's local state only)
+# "gmail": search_gmail (read-only live Gmail fetch; needs `mailmind auth`)
+# allow = ["state"]
 """
 
 
@@ -74,6 +99,7 @@ class Settings:
     quiet_hours: str | None = None
     llm_backend: str = "auto"
     claude_path: str | None = None
+    mcp_allow: tuple[str, ...] = ()
 
     @property
     def db_path(self) -> Path:
@@ -126,6 +152,7 @@ def load_settings(
     triage = data.get("triage", {})
     notify = data.get("notify", {})
     llm = data.get("llm", {})
+    mcp = data.get("mcp", {})
     secrets = Secrets(
         anthropic_api_key=env.get("ANTHROPIC_API_KEY") or None,
         telegram_token=env.get("MAILMIND_TELEGRAM_TOKEN") or None,
@@ -156,4 +183,5 @@ def load_settings(
         quiet_hours=quiet_hours,
         llm_backend=backend,
         claude_path=str(llm["claude_path"]) if llm.get("claude_path") else None,
+        mcp_allow=parse_mcp_allow(mcp.get("allow", ())),
     )

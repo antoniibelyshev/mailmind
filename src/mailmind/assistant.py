@@ -345,14 +345,14 @@ def stats(
     return {"by": by, "unit": "threads" if by == "category" else "messages", "top": top}
 
 
-def run_tool(
+def execute_tool(
     conn: sqlite3.Connection,
     name: str,
     args: dict[str, Any],
     actions: Actions | None = None,
     gmail_search: GmailSearch | None = None,
-) -> str:
-    """Execute one tool; errors become text for the model. Output is truncated and fenced."""
+) -> Any:
+    """Execute one tool and return its JSON-able result; failures are {"error": ...} dicts."""
     try:
         if name == "mark_done":
             done = args.get("done", True)
@@ -392,6 +392,18 @@ def run_tool(
             result = {"error": f"unknown tool {name!r}"}
     except (ValueError, sqlite3.Error) as exc:
         result = {"error": str(exc)}
+    return result
+
+
+def run_tool(
+    conn: sqlite3.Connection,
+    name: str,
+    args: dict[str, Any],
+    actions: Actions | None = None,
+    gmail_search: GmailSearch | None = None,
+) -> str:
+    """Execute one tool; errors become text for the model. Output is truncated and fenced."""
+    result = execute_tool(conn, name, args, actions, gmail_search)
     text = _clip(json.dumps(result, ensure_ascii=False, default=str), MAX_TOOL_CHARS)
     text = text.replace("</email_data>", "")
     return f"<email_data>{text}</email_data>"
