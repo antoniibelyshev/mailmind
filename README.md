@@ -11,9 +11,21 @@ uv run pytest
 uv run ruff check . && uv run ruff format --check .
 ```
 
+## Install
+
+From the checkout, install mailmind as a command:
+
+```
+uv tool install --editable .
+```
+
+This puts `mailmind` on your PATH (`~/.local/bin`); run `uv tool update-shell` if that
+directory is not on PATH yet. The install is editable, so code changes are picked up; re-run
+the command (add `--reinstall`) after changing dependencies in `pyproject.toml`.
+
 ## Usage
 
-`uv run mailmind init` creates the data dir, the SQLite DB and an example config.
+`mailmind init` creates the data dir, the SQLite DB and an example config.
 
 ## Configuration
 
@@ -63,13 +75,13 @@ mailmind only requests the `https://www.googleapis.com/auth/gmail.readonly` scop
 4. Create credentials → **OAuth client ID** → application type **Desktop app**.
 5. Download the JSON and save it as `<data_dir>/credentials.json`
    (default `~/.local/share/mailmind/credentials.json`, or set `[sync] credentials_path`).
-6. Run `uv run mailmind auth`; approve access in the browser. The token is cached in
+6. Run `mailmind auth`; approve access in the browser. The token is cached in
    `<data_dir>/token.json` (mode 0600) and refreshed automatically.
-7. Run `uv run mailmind sync`. The first run backfills `[sync] backfill_days` (default 30)
+7. Run `mailmind sync`. The first run backfills `[sync] backfill_days` (default 30)
    days; later runs are incremental via the Gmail history API, falling back to a bounded
    re-list if the stored history id has expired.
 
-To classify older mail later, run `uv run mailmind sync --backfill 60` (any positive number of
+To classify older mail later, run `mailmind sync --backfill 60` (any positive number of
 days). It stores mail of that window that is not stored yet, skips everything already stored
 (triage and alert state are kept), and leaves the incremental history id alone. Backfilled
 threads are triaged like any other, but are marked as notified so they never trigger alerts.
@@ -82,7 +94,7 @@ mailmind uses its own dedicated bot; do not reuse a token from anything else.
 
 1. In Telegram, talk to [@BotFather](https://t.me/BotFather): `/newbot`, pick a name, and copy
    the token.
-2. Run `uv run mailmind telegram-setup`. It asks for the token (hidden input; if
+2. Run `mailmind telegram-setup`. It asks for the token (hidden input; if
    `MAILMIND_TELEGRAM_TOKEN` is already set it is used without asking) and checks it with
    Telegram. Then send any message to your new bot: the command prints the chat id of each
    incoming message (not the text). On a terminal it asks before saving (and lets you pick if
@@ -121,7 +133,7 @@ sourcing below are optional when the secrets are in that file.
 Cron (every 10 minutes; the digest goes out on the first tick after `digest.time`):
 
 ```
-*/10 * * * * . ~/.config/mailmind/env && /path/to/uv run --project /path/to/mailmind mailmind tick >> ~/.local/state/mailmind.log 2>&1
+*/10 * * * * . ~/.config/mailmind/env && ~/.local/bin/mailmind tick >> ~/.local/state/mailmind.log 2>&1
 ```
 
 systemd user unit, `~/.config/systemd/user/mailmind.service`
@@ -134,8 +146,7 @@ After=network-online.target
 
 [Service]
 EnvironmentFile=%h/.config/mailmind/env
-WorkingDirectory=%h/mailmind
-ExecStart=/path/to/uv run --frozen mailmind run
+ExecStart=%h/.local/bin/mailmind run
 Restart=on-failure
 RestartSec=30
 
@@ -151,10 +162,8 @@ launchd (macOS), `~/Library/LaunchAgents/com.mailmind.plist`
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>com.mailmind</string>
-  <key>WorkingDirectory</key><string>/path/to/mailmind</string>
   <key>ProgramArguments</key><array>
-    <string>/path/to/uv</string><string>run</string><string>--frozen</string>
-    <string>mailmind</string><string>run</string></array>
+    <string>/Users/you/.local/bin/mailmind</string><string>run</string></array>
   <key>EnvironmentVariables</key><dict>
     <key>ANTHROPIC_API_KEY</key><string>...</string>
     <key>MAILMIND_TELEGRAM_TOKEN</key><string>...</string>
@@ -198,7 +207,7 @@ as MCP tool errors. Results contain untrusted email text: agents should treat it
 Claude Code:
 
 ```sh
-claude mcp add mailmind -- uv run --project /path/to/mailmind mailmind mcp --allow state
+claude mcp add mailmind -- /path/to/mailmind mcp --allow state
 ```
 
 Claude Desktop (`claude_desktop_config.json`):
@@ -207,8 +216,8 @@ Claude Desktop (`claude_desktop_config.json`):
 {
   "mcpServers": {
     "mailmind": {
-      "command": "uv",
-      "args": ["run", "--project", "/path/to/mailmind", "mailmind", "mcp", "--allow", "state"]
+      "command": "/path/to/mailmind",
+      "args": ["mcp", "--allow", "state"]
     }
   }
 }
