@@ -22,8 +22,11 @@ TOML file at `~/.config/mailmind/config.toml` (override with `--config` or `MAIL
 `[digest] time`.
 See the commented example written by `init`.
 
-Secrets are read **only** from environment variables: `ANTHROPIC_API_KEY`,
-`MAILMIND_TELEGRAM_TOKEN`, `MAILMIND_TELEGRAM_CHAT_ID`.
+Secrets never go into `config.toml`. They are read from environment variables
+(`ANTHROPIC_API_KEY`, `MAILMIND_TELEGRAM_TOKEN`, `MAILMIND_TELEGRAM_CHAT_ID`) and, as a
+fallback, from the env file `env` next to the config file (default `~/.config/mailmind/env`):
+`KEY=value` lines, `#` comments, an optional `export ` prefix and quotes are accepted. Real
+environment variables win over the file; a missing file is fine.
 
 ### Claude access
 
@@ -78,9 +81,15 @@ Triage handles `[triage] batch_limit` (default 20) threads per run, so drain the
 mailmind uses its own dedicated bot; do not reuse a token from anything else.
 
 1. In Telegram, talk to [@BotFather](https://t.me/BotFather): `/newbot`, pick a name, and copy
-   the token. Export it as `MAILMIND_TELEGRAM_TOKEN`.
-2. Send any message to your new bot, then run `uv run mailmind telegram-setup`. It prints the
-   chat id of each incoming message (not the text). Export it as `MAILMIND_TELEGRAM_CHAT_ID`.
+   the token.
+2. Run `uv run mailmind telegram-setup`. It asks for the token (hidden input; if
+   `MAILMIND_TELEGRAM_TOKEN` is already set it is used without asking) and checks it with
+   Telegram. Then send any message to your new bot: the command prints the chat id of each
+   incoming message (not the text). On a terminal it asks before saving (and lets you pick if
+   several chats wrote); it then writes `MAILMIND_TELEGRAM_TOKEN` and
+   `MAILMIND_TELEGRAM_CHAT_ID` to the env file `~/.config/mailmind/env` (mode 0600, other
+   lines kept). Without a terminal it saves only when exactly one chat was seen.
+   `run`, `tick` and `digest --send` read that file themselves, so nothing needs exporting.
 3. Only that chat is served; messages from every other chat are ignored silently.
 
 Options in `config.toml`: `[digest] time = "08:00"` (local time), `[notify] min_priority = 4`
@@ -100,7 +109,9 @@ CLI equivalents: `mailmind digest [--send]`, `mailmind sync`, `mailmind triage`,
 
 ## Running: `run` vs cron
 
-Both need `ANTHROPIC_API_KEY`, the Telegram variables and a prior `mailmind auth`.
+Both need `ANTHROPIC_API_KEY`, the Telegram variables and a prior `mailmind auth`. mailmind
+reads `~/.config/mailmind/env` itself (see Configuration), so the `EnvironmentFile=` and `.`
+sourcing below are optional when the secrets are in that file.
 
 - `mailmind run`: one long-running process. Every `sync.interval_minutes` it runs
   sync → triage → alerts, sends the digest when due, and answers the chat. Errors are logged
