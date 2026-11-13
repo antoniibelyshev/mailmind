@@ -45,7 +45,8 @@ EXAMPLE_CONFIG = """\
 
 [llm]
 # backend = "auto"       # "auto" (API key, else `claude` login), "api" or "claude-code"
-# claude_path = "claude" # path to the Claude Code CLI if it is not on PATH
+# claude_path = "claude" # path to the Claude Code CLI if it is not on PATH; may be a full command
+#                        # with env, e.g. "CLAUDE_CONFIG_DIR=~/.claude-personal claude"
 
 [triage]
 # about_me = "I am a CTO; my co-founder is alice@example.com"
@@ -166,6 +167,11 @@ def load_settings(
     backend = str(llm.get("backend", defaults.llm_backend))
     if backend not in ("auto", "api", "claude-code"):
         raise ValueError(f"invalid [llm] backend {backend!r}, expected auto, api or claude-code")
+    claude_path = str(llm["claude_path"]) if llm.get("claude_path") else None
+    if claude_path:
+        from .llm import parse_claude_command
+
+        parse_claude_command(claude_path)  # fail early on an unusable command
     creds_raw = sync.get("credentials_path")
     return Settings(
         data_dir=Path(data.get("data_dir", defaults.data_dir)).expanduser(),
@@ -182,6 +188,6 @@ def load_settings(
         notify_min_priority=int(notify.get("min_priority", defaults.notify_min_priority)),
         quiet_hours=quiet_hours,
         llm_backend=backend,
-        claude_path=str(llm["claude_path"]) if llm.get("claude_path") else None,
+        claude_path=claude_path,
         mcp_allow=parse_mcp_allow(mcp.get("allow", ())),
     )

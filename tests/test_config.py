@@ -62,6 +62,9 @@ def test_llm_section(tmp_path):
     cfg.write_text('[llm]\nbackend = "claude-code"\nclaude_path = "/x/claude"\n')
     s = load_settings(cfg, env={})
     assert (s.llm_backend, s.claude_path) == ("claude-code", "/x/claude")
+    cfg.write_text('[llm]\nclaude_path = "A=b"\n')
+    with pytest.raises(ValueError, match=r"\[llm\] claude_path"):
+        load_settings(cfg, env={})
     cfg.write_text('[llm]\nbackend = "bogus"\n')
     with pytest.raises(ValueError):
         load_settings(cfg, env={})

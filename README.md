@@ -39,6 +39,17 @@ mailmind can reach Claude two ways; `[llm] backend` chooses (default `"auto"`):
 service must run as the same user (so it sees the login in `~/.claude`) and `claude` must be on
 its PATH, or set `[llm] claude_path = "/path/to/claude"`.
 
+`claude_path` may be a full command: leading `NAME=VALUE` words set environment variables for
+the child, and further words are extra arguments (`~` and `$VAR` are expanded; no shell is
+used). For example, to use a second Claude account:
+
+```toml
+[llm]
+claude_path = "CLAUDE_CONFIG_DIR=~/.claude-personal claude"
+```
+
+Shell aliases (such as `alias claude-personal=...`) are not read; write the command out here.
+
 ## Gmail setup
 
 mailmind only requests the `https://www.googleapis.com/auth/gmail.readonly` scope.
