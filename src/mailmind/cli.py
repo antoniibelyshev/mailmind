@@ -15,7 +15,13 @@ from datetime import datetime
 
 from . import __version__, assistant, db, gmail, notify, runner, triage
 from .bot import Bot
-from .config import EXAMPLE_CONFIG, Settings, load_settings, resolve_config_path
+from .config import (
+    EXAMPLE_CONFIG,
+    Settings,
+    load_settings,
+    parse_mcp_allow,
+    resolve_config_path,
+)
 from .llm import LLM, LLMError, make_llm
 from .telegram import TelegramClient, TelegramError
 
@@ -246,6 +252,26 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mcp(args: argparse.Namespace) -> int:
+    from .mcp_server import McpError, serve
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stderr,  # stdout carries the MCP protocol
+    )
+    settings = load_settings(args.config)
+    try:
+        allow = parse_mcp_allow(args.allow) if args.allow is not None else settings.mcp_allow
+        serve(settings, allow)
+    except (McpError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mailmind", description="Personal Gmail triage assistant."
@@ -278,6 +304,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_tick.set_defaults(func=cmd_tick)
     p_run = sub.add_parser("run", help="long-running: sync loop, alerts, digest, Telegram chat")
     p_run.set_defaults(func=cmd_run)
+    p_mcp = sub.add_parser("mcp", help="serve your mail to other agents as an MCP server (stdio)")
+    p_mcp.add_argument(
+        "--allow",
+        action="append",
+        metavar="CAPABILITY",
+        help="enable a capability on top of the read-only base: state or gmail (repeatable; "
+        "replaces [mcp] allow from the config)",
+    )
+    p_mcp.set_defaults(func=cmd_mcp)
     return parser
 
 

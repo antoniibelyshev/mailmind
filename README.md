@@ -142,3 +142,48 @@ When Gmail credentials load (non-interactively), it also gets a read-only `searc
 questions about mail older than the backfill window it runs a Gmail query (at most 25 messages per
 call) and stores the matches so it can read them. Mail fetched this way is never triaged in the
 background or alerted on; without credentials the tool is simply omitted.
+
+## Using mailmind from other agents (MCP)
+
+`mailmind mcp` runs an [MCP](https://modelcontextprotocol.io) server over stdio so other agents
+(Claude Code, Claude Desktop, ...) can query your mail. It uses the normal config and data dir
+(`--config` / `MAILMIND_CONFIG`), needs no `ANTHROPIC_API_KEY` or Telegram variables, calls neither
+Claude nor Telegram, and never changes anything in Gmail (the Gmail scope is read-only). stdout
+carries the protocol; logs (including the active capabilities) go to stderr.
+
+Access is a read-only base plus opt-in capabilities, with the same tools and schemas as the
+assistant:
+
+| Capability | Tools | Notes |
+| --- | --- | --- |
+| base (always) | `search_threads`, `get_thread`, `list_open_items`, `stats` | local database only |
+| `state` | + `mark_done`, `snooze`, `set_sender_rule` | mailmind's local state only |
+| `gmail` | + `search_gmail` | read-only fetch of older mail into the local DB; needs a prior `mailmind auth`, otherwise the server refuses to start |
+
+Never exposed: `sync_now`, `send_digest`, triage, or anything that calls Claude or Telegram.
+Select capabilities with `mailmind mcp --allow state --allow gmail` (repeatable) or in the config
+(`[mcp] allow = ["state"]`); the flag replaces the config value. The default is the read-only base,
+and unknown capability names are an error. Tool failures (unknown thread id, bad input) come back
+as MCP tool errors. Results contain untrusted email text: agents should treat it as data.
+
+Claude Code:
+
+```sh
+claude mcp add mailmind -- uv run --project /path/to/mailmind mailmind mcp --allow state
+```
+
+Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "mailmind": {
+      "command": "uv",
+      "args": ["run", "--project", "/path/to/mailmind", "mailmind", "mcp", "--allow", "state"]
+    }
+  }
+}
+```
+
+`mailmind run` may write the same database at the same time; the server waits briefly on a busy
+database and commits its writes immediately.
