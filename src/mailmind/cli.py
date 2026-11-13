@@ -16,7 +16,7 @@ from datetime import datetime
 from . import __version__, assistant, db, gmail, notify, runner, triage
 from .bot import Bot
 from .config import EXAMPLE_CONFIG, Settings, load_settings, resolve_config_path
-from .llm import LLM, AnthropicLLM, LLMError
+from .llm import LLM, LLMError, make_llm
 from .telegram import TelegramClient, TelegramError
 
 
@@ -77,7 +77,7 @@ def cmd_triage(args: argparse.Namespace, llm: LLM | None = None) -> int:
     conn = db.connect(settings.db_path)
     try:
         if llm is None:
-            llm = AnthropicLLM(settings.secrets.anthropic_api_key)
+            llm = make_llm(settings)
         done, failed = triage.triage_pending(conn, llm, settings, args.limit)
     except LLMError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -93,7 +93,7 @@ def cmd_ask(args: argparse.Namespace, llm: LLM | None = None) -> int:
     conn = db.connect(settings.db_path)
     try:
         if llm is None:
-            llm = AnthropicLLM(settings.secrets.anthropic_api_key, max_tokens=2000)
+            llm = make_llm(settings, max_tokens=2000)
         client = gmail.try_client(settings)
         search = assistant.make_gmail_search(conn, client, settings) if client else None
         print(assistant.ask(conn, llm, settings, args.question, gmail_search=search))
@@ -215,8 +215,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     conn = db.connect(settings.db_path)
     try:
         llm = None
-        if settings.secrets.anthropic_api_key:
-            llm = AnthropicLLM(settings.secrets.anthropic_api_key, max_tokens=2000)
+        try:
+            llm = make_llm(settings, max_tokens=2000)
+        except LLMError:
+            pass  # the bot tells the user the assistant is unavailable
         pipeline = runner.build_pipeline(settings, conn, client, chat_id)
         gmail_client = gmail.try_client(settings)
         search = assistant.make_gmail_search(conn, gmail_client, settings) if gmail_client else None

@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from mailmind.config import Settings, load_settings, resolve_config_path
 
 
@@ -51,3 +53,15 @@ def test_config_path_precedence(tmp_path):
     assert resolve_config_path("cli.toml", env) == Path("cli.toml")
     assert resolve_config_path(None, env) == tmp_path / "env.toml"
     assert resolve_config_path(None, {}).name == "config.toml"
+
+
+def test_llm_section(tmp_path):
+    from mailmind.config import load_settings
+
+    cfg = tmp_path / "c.toml"
+    cfg.write_text('[llm]\nbackend = "claude-code"\nclaude_path = "/x/claude"\n')
+    s = load_settings(cfg, env={})
+    assert (s.llm_backend, s.claude_path) == ("claude-code", "/x/claude")
+    cfg.write_text('[llm]\nbackend = "bogus"\n')
+    with pytest.raises(ValueError):
+        load_settings(cfg, env={})

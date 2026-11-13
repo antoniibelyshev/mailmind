@@ -12,7 +12,7 @@ from datetime import datetime
 from . import notify, triage
 from .bot import Bot
 from .config import Settings
-from .llm import AnthropicLLM
+from .llm import make_llm
 from .notify import Sender
 from .sync import SyncResult
 from .telegram import TelegramClient, TelegramError
@@ -135,7 +135,7 @@ def build_pipeline(
         return run_sync(c, RestGmailClient.from_credentials(creds), settings.backfill_days)
 
     def triage_fn(c: sqlite3.Connection) -> tuple[int, int]:
-        llm = AnthropicLLM(settings.secrets.anthropic_api_key)
+        llm = make_llm(settings)
         return triage.triage_pending(c, llm, settings)
 
     return Pipeline(settings, conn, sync_fn, triage_fn, sender, chat_id)

@@ -100,7 +100,10 @@ class Bot:
 
     def _chat(self, text: str) -> None:
         if self.llm is None:
-            self.reply("The assistant is not available: ANTHROPIC_API_KEY is not set.")
+            self.reply(
+                "The assistant is not available: set ANTHROPIC_API_KEY, or install Claude Code "
+                "and log in (run `claude` once)."
+            )
             return
         try:
             answer = assistant.ask(

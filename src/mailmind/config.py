@@ -24,6 +24,10 @@ EXAMPLE_CONFIG = """\
 # triage = "claude-haiku-4-5-20251001"
 # assistant = "claude-sonnet-5-5"
 
+[llm]
+# backend = "auto"       # "auto" (API key, else `claude` login), "api" or "claude-code"
+# claude_path = "claude" # path to the Claude Code CLI if it is not on PATH
+
 [triage]
 # about_me = "I am a CTO; my co-founder is alice@example.com"
 # vip_senders = ["boss@example.com", "@important-client.com"]
@@ -68,6 +72,8 @@ class Settings:
     triage_batch_limit: int = 20
     notify_min_priority: int = 4
     quiet_hours: str | None = None
+    llm_backend: str = "auto"
+    claude_path: str | None = None
 
     @property
     def db_path(self) -> Path:
@@ -119,6 +125,7 @@ def load_settings(
     digest = data.get("digest", {})
     triage = data.get("triage", {})
     notify = data.get("notify", {})
+    llm = data.get("llm", {})
     secrets = Secrets(
         anthropic_api_key=env.get("ANTHROPIC_API_KEY") or None,
         telegram_token=env.get("MAILMIND_TELEGRAM_TOKEN") or None,
@@ -129,6 +136,9 @@ def load_settings(
     parse_clock(digest_time)  # fail early on a bad config value
     if quiet_hours:
         parse_quiet_hours(quiet_hours)
+    backend = str(llm.get("backend", defaults.llm_backend))
+    if backend not in ("auto", "api", "claude-code"):
+        raise ValueError(f"invalid [llm] backend {backend!r}, expected auto, api or claude-code")
     creds_raw = sync.get("credentials_path")
     return Settings(
         data_dir=Path(data.get("data_dir", defaults.data_dir)).expanduser(),
@@ -144,4 +154,6 @@ def load_settings(
         triage_batch_limit=int(triage.get("batch_limit", defaults.triage_batch_limit)),
         notify_min_priority=int(notify.get("min_priority", defaults.notify_min_priority)),
         quiet_hours=quiet_hours,
+        llm_backend=backend,
+        claude_path=str(llm["claude_path"]) if llm.get("claude_path") else None,
     )
