@@ -66,6 +66,13 @@ mailmind only requests the `https://www.googleapis.com/auth/gmail.readonly` scop
    days; later runs are incremental via the Gmail history API, falling back to a bounded
    re-list if the stored history id has expired.
 
+To classify older mail later, run `uv run mailmind sync --backfill 60` (any positive number of
+days). It stores mail of that window that is not stored yet, skips everything already stored
+(triage and alert state are kept), and leaves the incremental history id alone. Backfilled
+threads are triaged like any other, but are marked as notified so they never trigger alerts.
+Triage handles `[triage] batch_limit` (default 20) threads per run, so drain the rest with
+`mailmind triage --limit N` or let `run`/`tick` work through it.
+
 ## Telegram setup
 
 mailmind uses its own dedicated bot; do not reuse a token from anything else.

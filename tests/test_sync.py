@@ -219,3 +219,54 @@ def test_rest_history_404_raises_and_paginates():
     ]
     c = RestGmailClient(Session(pages))
     assert c.list_history("1") == ({"a", "b"}, set(), "6")
+
+
+def test_backfill_adds_only_new_and_keeps_state(conn):
+    from conftest import NOW
+    from mailmind import notify
+    from mailmind.config import Settings
+    from mailmind.sync import run_backfill
+
+    g = FakeGmail()
+    g.messages = {"m1": msg("m1", tid="old")}
+    run_sync(conn, g, backfill_days=7)
+    conn.execute("UPDATE threads SET triaged_at = 50, notified_at = NULL, priority = 5")
+    conn.commit()
+    g.messages["m2"] = msg("m2", tid="old", date=500)  # older message of a known thread
+    g.messages["m3"] = msg("m3", tid="new", date=900, subject="Ancient")
+    g.history_id = "99"
+    fetched = []
+    orig = g.get_message
+    g.get_message = lambda mid: fetched.append(mid) or orig(mid)
+
+    r = run_backfill(conn, g, 60, now=NOW.timestamp())
+    assert g.queries[-1] == "newer_than:60d"
+    assert fetched == ["m2", "m3"]  # m1 already stored: not re-fetched
+    assert (r.fetched, r.changed_threads) == (2, 1)
+    assert get_history_id(conn) == "10"
+    old = conn.execute("SELECT * FROM threads WHERE id = 'old'").fetchone()
+    assert (old["triaged_at"], old["notified_at"]) == (50, None)
+    new = conn.execute("SELECT * FROM threads WHERE id = 'new'").fetchone()
+    assert new["triaged_at"] is None and new["notified_at"] == int(NOW.timestamp())
+
+    # once triaged with a high priority, the backfilled thread is still never alerted
+    conn.execute("UPDATE threads SET triaged_at = 60, priority = 5 WHERE id = 'new'")
+    conn.execute("UPDATE threads SET notified_at = 1 WHERE id = 'old'")
+    conn.commit()
+
+    class Sender:
+        sent = []
+
+        def send_message(self, chat_id, text):
+            self.sent.append(text)
+
+    s = Sender()
+    assert notify.send_alerts(conn, Settings(), s, "9", NOW) == 0 and not s.sent
+    assert "Ancient" not in notify.build_digest(conn, Settings(), NOW)[0]
+
+
+def test_backfill_rejects_non_positive_days(conn):
+    from mailmind.sync import run_backfill
+
+    with pytest.raises(ValueError):
+        run_backfill(conn, FakeGmail(), 0)

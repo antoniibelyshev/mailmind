@@ -134,6 +134,50 @@ def run_sync(conn: sqlite3.Connection, client: GmailClient, backfill_days: int =
     return SyncResult("incremental", fetched, len(threads), removed)
 
 
+def run_backfill(
+    conn: sqlite3.Connection, client: GmailClient, days: int, now: float | None = None
+) -> SyncResult:
+    """Pull mail of the last `days` days that is not stored yet, for triage but never alerts.
+
+    Never touches the history id. Stored messages are skipped (no fetch, no upsert). New threads
+    stay untriaged but are marked notified, so alerts ignore them; existing threads keep their
+    triage/alert state even when an older message of theirs is added.
+    """
+    if days < 1:
+        raise ValueError("backfill days must be a positive integer")
+    # thread id -> (triaged_at, notified_at) before this call; None if the thread is new.
+    prior: dict[str, tuple[int | None, int | None] | None] = {}
+    fetched = 0
+    for mid in client.list_message_ids(f"newer_than:{days}d"):
+        if conn.execute("SELECT 1 FROM messages WHERE id = ?", (mid,)).fetchone():
+            continue
+        msg = client.get_message(mid)
+        if msg is None:
+            continue
+        fetched += 1
+        rec = parse_message(msg)
+        tid = rec["thread_id"]
+        if tid not in prior:
+            t = conn.execute(
+                "SELECT triaged_at, notified_at FROM threads WHERE id = ?", (tid,)
+            ).fetchone()
+            prior[tid] = (t["triaged_at"], t["notified_at"]) if t else None
+        with conn:
+            upsert_message(conn, rec)
+    stamp = int(now if now is not None else time.time())
+    new_threads = 0
+    with conn:
+        for tid, old in prior.items():
+            if old is None:
+                new_threads += 1
+                conn.execute("UPDATE threads SET notified_at = ? WHERE id = ?", (stamp, tid))
+            else:  # upsert may have reset triage: restore
+                conn.execute(
+                    "UPDATE threads SET triaged_at = ?, notified_at = ? WHERE id = ?", (*old, tid)
+                )
+    return SyncResult("backfill", fetched, new_threads)
+
+
 ON_DEMAND_MAX = 25
 
 
