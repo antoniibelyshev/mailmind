@@ -2,8 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
+import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from .config import Settings
 
 
 class LLMError(RuntimeError):
@@ -104,3 +112,206 @@ class AnthropicLLM:
             elif kind == "tool_use" and isinstance(block.input, dict):
                 calls.append(ToolCall(block.id, block.name, block.input))
         return ChatTurn("".join(text), calls)
+
+
+@dataclass(frozen=True)
+class ProcResult:
+    returncode: int
+    stdout: str
+    stderr: str = ""
+
+
+# (argv, stdin text, timeout seconds) -> result; raises subprocess.TimeoutExpired / OSError.
+Runner = Callable[[list[str], str, float], ProcResult]
+
+
+def _run_subprocess(argv: list[str], stdin: str, timeout: float) -> ProcResult:
+    p = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout)
+    return ProcResult(p.returncode, p.stdout, p.stderr)
+
+
+CHAT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "answer": {"type": ["string", "null"]},
+        "tool_calls": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}, "input": {"type": "object"}},
+                "required": ["name", "input"],
+            },
+        },
+    },
+    "required": ["answer", "tool_calls"],
+}
+
+
+def _classify_failure(text: str) -> str:
+    low = text.lower()
+    if "not logged in" in low or "/login" in low or "authentication" in low:
+        return "Claude Code is not logged in (run `claude` once and log in)"
+    if "usage limit" in low or "rate limit" in low or "limit reached" in low:
+        return "Claude usage limit reached"
+    return "Claude Code reported an error"
+
+
+class ClaudeCodeLLM:
+    """Runs the local `claude -p` CLI (the owner's Claude Code login); stateless per call."""
+
+    def __init__(
+        self, claude_path: str = "claude", runner: Runner | None = None, timeout: float = 180.0
+    ) -> None:
+        self._claude = claude_path
+        self._run = runner or _run_subprocess
+        self._timeout = timeout
+
+    def _call(self, *, model: str, system: str, user: str, schema: dict[str, Any]) -> dict:
+        argv = [
+            self._claude,
+            "-p",
+            "--output-format",
+            "json",
+            "--json-schema",
+            json.dumps(schema),
+            "--model",
+            model,
+            "--system-prompt",
+            system,
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--no-session-persistence",
+        ]
+        try:
+            res = self._run(argv, user, self._timeout)
+        except subprocess.TimeoutExpired:
+            raise LLMError(f"claude timed out after {self._timeout:.0f}s") from None
+        except FileNotFoundError:
+            raise LLMError(
+                "claude CLI not found (install Claude Code or set [llm] claude_path)"
+            ) from None
+        except OSError as exc:
+            raise LLMError(f"could not run claude: {type(exc).__name__}") from exc
+        try:
+            env = json.loads(res.stdout)
+        except ValueError:
+            env = None
+        if not isinstance(env, dict):
+            if res.returncode != 0:
+                raise LLMError(f"claude exited with status {res.returncode}")
+            raise LLMError("claude returned unparsable output")
+        if res.returncode != 0 or env.get("is_error"):
+            detail = env.get("result") if isinstance(env.get("result"), str) else ""
+            raise LLMError(_classify_failure(f"{detail} {res.stderr}"))
+        out = env.get("structured_output")
+        if out is None and isinstance(env.get("result"), str):
+            try:
+                out = json.loads(env["result"])
+            except ValueError:
+                out = None
+        if not isinstance(out, dict):
+            raise LLMError("claude returned no structured output")
+        return out
+
+    def complete_json(
+        self, *, model: str, system: str, user: str, tool_name: str, schema: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self._call(model=model, system=system, user=user, schema=schema)
+
+    def chat(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+    ) -> ChatTurn:
+        names = {t["name"] for t in tools}
+        out = self._call(
+            model=model,
+            system=_chat_system(system, tools),
+            user=_render_transcript(messages),
+            schema=CHAT_SCHEMA,
+        )
+        calls: list[ToolCall] = []
+        for raw in out.get("tool_calls") or []:
+            if not isinstance(raw, dict) or raw.get("name") not in names:
+                raise LLMError("model requested an unknown tool")
+            args = raw.get("input")
+            calls.append(
+                ToolCall(
+                    f"toolu_{uuid.uuid4().hex[:16]}",
+                    raw["name"],
+                    args if isinstance(args, dict) else {},
+                )
+            )
+        answer = out.get("answer")
+        return ChatTurn(answer if isinstance(answer, str) else "", calls)
+
+
+def _chat_system(system: str, tools: list[dict[str, Any]]) -> str:
+    if not tools:
+        rules = "No tools are available. Reply with the final answer in `answer`, tool_calls []."
+        return f"{system}\n\n{rules}"
+    specs = json.dumps(
+        [
+            {
+                "name": t["name"],
+                "description": t.get("description", ""),
+                "input_schema": t.get("input_schema", {}),
+            }
+            for t in tools
+        ],
+        indent=2,
+    )
+    return (
+        f"{system}\n\nYou can use these tools (you cannot run them yourself; request them):\n"
+        f"{specs}\n\n"
+        "The conversation is given as a transcript. Reply with JSON: to use tools, put the calls "
+        "in `tool_calls` (name and input matching the tool's input_schema) and answer null; once "
+        "you have what you need, put the final reply in `answer` and tool_calls []."
+    )
+
+
+def _render_transcript(messages: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for m in messages:
+        who = "User" if m.get("role") == "user" else "Assistant"
+        content = m.get("content")
+        if isinstance(content, str):
+            parts.append(f"[{who}]\n{content}")
+            continue
+        for b in content or []:
+            kind = b.get("type")
+            if kind == "text":
+                parts.append(f"[{who}]\n{b.get('text', '')}")
+            elif kind == "tool_use":
+                call = json.dumps({"name": b.get("name"), "input": b.get("input")})
+                parts.append(f"[Assistant tool call {b.get('id')}]\n{call}")
+            elif kind == "tool_result":
+                parts.append(f"[Tool result {b.get('tool_use_id')}]\n{b.get('content', '')}")
+    return "\n\n".join(parts)
+
+
+def make_llm(
+    settings: Settings,
+    max_tokens: int = 1500,
+    *,
+    which: Callable[[str], str | None] | None = None,
+    runner: Runner | None = None,
+) -> LLM:
+    """Pick the backend per `[llm] backend` (auto: API key, else `claude` on PATH)."""
+    backend = settings.llm_backend
+    key = settings.secrets.anthropic_api_key
+    if backend == "api" or (backend == "auto" and key):
+        return AnthropicLLM(key, max_tokens=max_tokens)
+    path = settings.claude_path or (which or shutil.which)("claude")
+    if backend == "claude-code" or path:
+        return ClaudeCodeLLM(path or "claude", runner=runner)
+    raise LLMError(
+        "no Claude backend: set ANTHROPIC_API_KEY, or install Claude Code and log in "
+        '(run `claude` once; see README "Claude access")'
+    )

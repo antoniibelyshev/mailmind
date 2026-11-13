@@ -18,11 +18,26 @@ uv run ruff check . && uv run ruff format --check .
 ## Configuration
 
 TOML file at `~/.config/mailmind/config.toml` (override with `--config` or `MAILMIND_CONFIG`):
-`data_dir`, `[models] triage/assistant`, `[sync] interval_minutes`, `[digest] time`.
+`data_dir`, `[models] triage/assistant`, `[llm] backend/claude_path`, `[sync] interval_minutes`,
+`[digest] time`.
 See the commented example written by `init`.
 
 Secrets are read **only** from environment variables: `ANTHROPIC_API_KEY`,
 `MAILMIND_TELEGRAM_TOKEN`, `MAILMIND_TELEGRAM_CHAT_ID`.
+
+### Claude access
+
+mailmind can reach Claude two ways; `[llm] backend` chooses (default `"auto"`):
+
+- **Claude subscription login** (`backend = "claude-code"`): install
+  [Claude Code](https://claude.com/claude-code), run `claude` once and log in. Nothing else
+  to set. mailmind runs `claude -p` headless per call (no tools, MCP servers or user settings
+  loaded; mail text goes over stdin). Usage counts against your plan's limits.
+- **API key** (`backend = "api"`): set `ANTHROPIC_API_KEY` (API billing).
+
+`auto` uses the API key if set, otherwise the `claude` CLI if it is on PATH. For `run`/cron the
+service must run as the same user (so it sees the login in `~/.claude`) and `claude` must be on
+its PATH, or set `[llm] claude_path = "/path/to/claude"`.
 
 ## Gmail setup
 

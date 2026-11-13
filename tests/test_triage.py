@@ -147,5 +147,6 @@ def test_cli_triage_without_api_key(tmp_path, monkeypatch, capsys):
     cfg.write_text(f'data_dir = "{tmp_path}"\n')
     monkeypatch.setenv("MAILMIND_CONFIG", str(cfg))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr("mailmind.llm.shutil.which", lambda name: None)  # no real claude
     assert main(["triage"]) == 1
     assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
