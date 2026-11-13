@@ -17,7 +17,8 @@ class Fake:
     def __init__(self, result=None, exc=None):
         self.result, self.exc, self.calls = result, exc, []
 
-    def __call__(self, argv, stdin, timeout):
+    def __call__(self, argv, stdin, timeout, env=None):
+        self.env = env
         self.calls.append((argv, stdin, timeout))
         if self.exc:
             raise self.exc
@@ -41,6 +42,32 @@ def test_complete_json_uses_schema_flags_and_stdin():
     assert argv[argv.index("--setting-sources") + 1] == ""
     assert "--strict-mcp-config" in argv and "--no-session-persistence" in argv
     assert json.loads(argv[argv.index("--json-schema") + 1]) == {"type": "object"}
+
+
+def test_claude_path_command_env_and_args(monkeypatch):
+    monkeypatch.setenv("HOME", "/home/o")
+    fake = Fake(envelope(structured_output={"a": 1}))
+    cmd = "CLAUDE_CONFIG_DIR=~/.claude-personal claude --foo"
+    ClaudeCodeLLM(cmd, runner=fake).complete_json(
+        model="m", system="s", user="u", tool_name="t", schema={}
+    )
+    assert fake.env == {"CLAUDE_CONFIG_DIR": "/home/o/.claude-personal"}
+    argv = fake.calls[0][0]
+    assert argv[:3] == ["claude", "--foo", "-p"]
+
+
+def test_plain_claude_path_unchanged():
+    fake = Fake(envelope(structured_output={"a": 1}))
+    ClaudeCodeLLM("/x/claude", runner=fake).complete_json(
+        model="m", system="s", user="u", tool_name="t", schema={}
+    )
+    assert fake.env is None and fake.calls[0][0][:2] == ["/x/claude", "-p"]
+
+
+@pytest.mark.parametrize("bad", ["  ", "FOO=bar", 'claude "x'])
+def test_invalid_claude_path_is_config_error(bad):
+    with pytest.raises(LLMError, match=r"\[llm\] claude_path"):
+        make_llm(settings("claude-code", path=bad), which=lambda n: None)
 
 
 def test_result_string_fallback():

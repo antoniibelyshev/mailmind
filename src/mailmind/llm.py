@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import shlex
 import shutil
 import subprocess
 import uuid
@@ -121,12 +124,18 @@ class ProcResult:
     stderr: str = ""
 
 
-# (argv, stdin text, timeout seconds) -> result; raises subprocess.TimeoutExpired / OSError.
-Runner = Callable[[list[str], str, float], ProcResult]
+# (argv, stdin text, timeout seconds[, env]) -> result; raises subprocess.TimeoutExpired / OSError.
+# `env` (extra variables merged over os.environ) is only passed when there are overrides.
+Runner = Callable[..., ProcResult]
 
 
-def _run_subprocess(argv: list[str], stdin: str, timeout: float) -> ProcResult:
-    p = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout)
+def _run_subprocess(
+    argv: list[str], stdin: str, timeout: float, env: dict[str, str] | None = None
+) -> ProcResult:
+    child_env = {**os.environ, **env} if env else None
+    p = subprocess.run(
+        argv, input=stdin, capture_output=True, text=True, timeout=timeout, env=child_env
+    )
     return ProcResult(p.returncode, p.stdout, p.stderr)
 
 
@@ -156,19 +165,46 @@ def _classify_failure(text: str) -> str:
     return "Claude Code reported an error"
 
 
+_ENV_TOKEN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.DOTALL)
+
+
+def _expand(value: str) -> str:
+    return os.path.expandvars(os.path.expanduser(value))
+
+
+def parse_claude_command(value: str) -> tuple[dict[str, str], list[str]]:
+    """Split `[llm] claude_path` into (env overrides, command prefix); never uses a shell.
+
+    Leading NAME=VALUE tokens are env overrides; `~` and `$VAR` are expanded in their values
+    and in the program token. Raises ValueError (naming [llm] claude_path) if unusable.
+    """
+    try:
+        tokens = shlex.split(value)
+    except ValueError as exc:
+        raise ValueError(f"invalid [llm] claude_path: {exc}") from None
+    env: dict[str, str] = {}
+    while tokens and (m := _ENV_TOKEN.fullmatch(tokens[0])):
+        env[m.group(1)] = _expand(m.group(2))
+        tokens.pop(0)
+    if not tokens:
+        raise ValueError("invalid [llm] claude_path: no command after the environment assignments")
+    tokens[0] = _expand(tokens[0])
+    return env, tokens
+
+
 class ClaudeCodeLLM:
     """Runs the local `claude -p` CLI (the owner's Claude Code login); stateless per call."""
 
     def __init__(
         self, claude_path: str = "claude", runner: Runner | None = None, timeout: float = 180.0
     ) -> None:
-        self._claude = claude_path
+        self._env, self._prefix = parse_claude_command(claude_path)
         self._run = runner or _run_subprocess
         self._timeout = timeout
 
     def _call(self, *, model: str, system: str, user: str, schema: dict[str, Any]) -> dict:
         argv = [
-            self._claude,
+            *self._prefix,
             "-p",
             "--output-format",
             "json",
@@ -186,7 +222,10 @@ class ClaudeCodeLLM:
             "--no-session-persistence",
         ]
         try:
-            res = self._run(argv, user, self._timeout)
+            if self._env:
+                res = self._run(argv, user, self._timeout, self._env)
+            else:
+                res = self._run(argv, user, self._timeout)
         except subprocess.TimeoutExpired:
             raise LLMError(f"claude timed out after {self._timeout:.0f}s") from None
         except FileNotFoundError:
@@ -310,7 +349,10 @@ def make_llm(
         return AnthropicLLM(key, max_tokens=max_tokens)
     path = settings.claude_path or (which or shutil.which)("claude")
     if backend == "claude-code" or path:
-        return ClaudeCodeLLM(path or "claude", runner=runner)
+        try:
+            return ClaudeCodeLLM(path or "claude", runner=runner)
+        except ValueError as exc:
+            raise LLMError(str(exc)) from None
     raise LLMError(
         "no Claude backend: set ANTHROPIC_API_KEY, or install Claude Code and log in "
         '(run `claude` once; see README "Claude access")'
