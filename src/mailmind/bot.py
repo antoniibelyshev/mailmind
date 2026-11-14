@@ -188,9 +188,10 @@ class Bot:
             ).fetchone()
         if row is not None and not self._expired(row, now):
             return row, False
-        return self._new_thread(now), row is not None
+        # an expired thread keeps its mail context, so "mark it done" still resolves "it"
+        return self._new_thread(now, row["context_json"] if row else None), row is not None
 
-    def _new_thread(self, now: int) -> sqlite3.Row:
+    def _new_thread(self, now: int, context_json: str | None = None) -> sqlite3.Row:
         cutoff = now - int(self.settings.chat_thread_idle_hours * 3600) - PRUNE_GRACE_SECONDS
         with self.conn:
             self.conn.execute(
@@ -200,9 +201,9 @@ class Bot:
             )
             self.conn.execute("DELETE FROM chat_threads WHERE last_active_at < ?", (cutoff,))
             cur = self.conn.execute(
-                "INSERT INTO chat_threads (topic_id, kind, history_json, created_at, "
-                "last_active_at) VALUES (?, 'chat', '[]', ?, ?)",
-                (self._topic, now, now),
+                "INSERT INTO chat_threads (topic_id, kind, context_json, history_json, "
+                "created_at, last_active_at) VALUES (?, 'chat', ?, '[]', ?, ?)",
+                (self._topic, context_json, now, now),
             )
         return self.conn.execute(
             "SELECT * FROM chat_threads WHERE id = ?", (cur.lastrowid,)
