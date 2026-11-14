@@ -11,9 +11,11 @@ import dataclasses
 import getpass
 import json
 import os
+import plistlib
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 import tomllib
@@ -46,6 +48,17 @@ def _default_gmail_profile(settings: Settings, interactive: bool) -> str:
     return RestGmailClient.from_credentials(creds).profile_email()
 
 
+def run_command(argv: Sequence[str]) -> tuple[int, str]:
+    """Run a command without a shell; returns (exit code, stdout + stderr)."""
+    try:
+        proc = subprocess.run(list(argv), capture_output=True, text=True, timeout=60, check=False)
+    except FileNotFoundError:
+        return 127, f"{argv[0]}: command not found"
+    except subprocess.TimeoutExpired:
+        return 124, f"{argv[0]}: timed out"
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
 @dataclass
 class Context:
     config_path: Path
@@ -60,6 +73,13 @@ class Context:
     telegram_client: Callable[[str], Any] = TelegramClient
     clock: Callable[[], float] = time.monotonic
     telegram_wait: int = 120  # seconds to wait for the owner's first message to the bot
+    # run_cmd(argv) -> (exit code, output); tests pass a fake so no systemctl/launchctl runs
+    run_cmd: Callable[[Sequence[str]], tuple[int, str]] = run_command
+    platform: str = sys.platform
+    home: Path = field(default_factory=Path.home)
+    uid: int = field(default_factory=lambda: os.getuid() if hasattr(os, "getuid") else 0)
+    sleep: Callable[[float], None] = time.sleep
+    service_wait: float = 5.0  # seconds to let the service start before checking it
 
     def settings(self) -> Settings:
         return load_settings(self.config_path, self.env)
@@ -80,10 +100,15 @@ class Outcome:
     ok: bool
     message: str = ""
     fix: str = ""
+    skipped: bool = False  # nothing was set up: declined, or the platform is unsupported
 
 
 def ok(message: str = "") -> Outcome:
     return Outcome(True, message)
+
+
+def skipped(message: str = "") -> Outcome:
+    return Outcome(True, message, skipped=True)
 
 
 def failed(message: str, fix: str = "") -> Outcome:
@@ -624,11 +649,264 @@ class TelegramStep:
         return ok(f"Telegram works; saved token and chat id to {settings.env_file} (mode 0600).")
 
 
+# --- step 5: background service --------------------------------------------------------------
+
+SERVICE_NAME = "mailmind"
+LAUNCHD_LABEL = "com.mailmind"
+BASE_PATH = ("/usr/local/bin", "/usr/bin", "/bin")
+
+MANUAL_SERVICE = """\
+No background service is set up automatically on this platform ({platform}).
+Keep `{cmd}` running yourself (e.g. in a terminal multiplexer or your OS's service manager),
+or call `mailmind tick` every 10 minutes from a scheduler. See README, "Running: run vs cron".
+"""
+
+LINGER_NOTE = """\
+Note: systemd stops user services when you log out, unless "linger" is on for your user.
+To keep mailmind running without a login session (e.g. on a server), run once:
+  sudo loginctl enable-linger {user}
+"""
+
+
+def _uses_claude_code(settings: Settings) -> bool:
+    if settings.llm_backend == "claude-code":
+        return True
+    return settings.llm_backend == "auto" and not settings.secrets.anthropic_api_key
+
+
+def service_path(ctx: Context, settings: Settings, mailmind: str) -> str:
+    """PATH for the service: the directories of mailmind and, for the claude-code backend,
+    of the claude command (launchd's and systemd's default PATH often lack both)."""
+    dirs = [os.path.dirname(mailmind)]
+    if _uses_claude_code(settings):
+        try:
+            program = parse_claude_command(settings.claude_path or "claude")[1][0]
+        except ValueError:
+            program = "claude"
+        found = program if os.sep in program else ctx.which(program)
+        if found:
+            dirs.insert(0, os.path.dirname(os.path.abspath(found)))
+    out: list[str] = []
+    for d in [*dirs, *BASE_PATH]:
+        if d and d not in out:
+            out.append(d)
+    return os.pathsep.join(out)
+
+
+def _sd_quote(value: str, *, exec_line: bool) -> str:
+    """Quote one systemd unit value; % is a specifier, and $ expands in ExecStart."""
+    value = value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    if exec_line:
+        value = value.replace("$", "$$")
+    return f'"{value}"'
+
+
+def systemd_unit(argv: Sequence[str], path: str) -> str:
+    exec_start = " ".join(_sd_quote(a, exec_line=True) for a in argv)
+    return (
+        "# Written by `mailmind init`. Secrets are not here: mailmind reads its env file itself.\n"
+        "[Unit]\n"
+        "Description=mailmind (Gmail triage assistant)\n"
+        "After=network-online.target\n"
+        "\n"
+        "[Service]\n"
+        f"Environment={_sd_quote('PATH=' + path, exec_line=False)}\n"
+        f"ExecStart={exec_start}\n"
+        "Restart=on-failure\n"
+        "RestartSec=30\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=default.target\n"
+    )
+
+
+def launchd_plist(argv: Sequence[str], path: str, log_file: Path) -> bytes:
+    return plistlib.dumps(
+        {
+            "Label": LAUNCHD_LABEL,
+            "ProgramArguments": list(argv),
+            "EnvironmentVariables": {"PATH": path},
+            "RunAtLoad": True,
+            "KeepAlive": True,
+            "StandardOutPath": str(log_file),
+            "StandardErrorPath": str(log_file),
+        }
+    )
+
+
+class ServiceStep:
+    name = "Background service"
+    interactive = True
+
+    # --- paths and status ---
+
+    def _unit_file(self, ctx: Context) -> Path:
+        return ctx.home / ".config" / "systemd" / "user" / f"{SERVICE_NAME}.service"
+
+    def _plist_file(self, ctx: Context) -> Path:
+        return ctx.home / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
+
+    def _log_file(self, ctx: Context) -> Path:
+        return ctx.home / "Library" / "Logs" / "mailmind.log"
+
+    def _target(self, ctx: Context) -> str:
+        return f"gui/{ctx.uid}/{LAUNCHD_LABEL}"
+
+    def _systemctl(self, ctx: Context, *args: str) -> tuple[int, str]:
+        return ctx.run_cmd(["systemctl", "--user", *args])
+
+    def _linux_running(self, ctx: Context) -> bool:
+        return self._systemctl(ctx, "is-active", "--quiet", SERVICE_NAME)[0] == 0
+
+    def _mac_running(self, ctx: Context) -> bool:
+        code, out = ctx.run_cmd(["launchctl", "print", self._target(ctx)])
+        return code == 0 and re.search(r"^\s*state = running\b", out, re.M) is not None
+
+    def is_done(self, ctx: Context) -> bool:
+        if ctx.platform.startswith("linux"):
+            done = (
+                self._unit_file(ctx).is_file()
+                and self._systemctl(ctx, "is-enabled", "--quiet", SERVICE_NAME)[0] == 0
+                and self._linux_running(ctx)
+            )
+        elif ctx.platform == "darwin":
+            done = self._plist_file(ctx).is_file() and self._mac_running(ctx)
+        else:
+            return False
+        if done:
+            ctx.say("mailmind is running as a background service.")
+            self._how_to(ctx)
+        return done
+
+    def _how_to(self, ctx: Context) -> None:
+        if ctx.platform == "darwin":
+            ctx.say(
+                f"  logs: tail -f {self._log_file(ctx)}\n"
+                f"  stop: launchctl bootout {self._target(ctx)}  (it starts again at login "
+                f"while {self._plist_file(ctx)} exists)"
+            )
+        else:
+            ctx.say(
+                f"  logs: journalctl --user -u {SERVICE_NAME} -f\n"
+                f"  stop: systemctl --user stop {SERVICE_NAME}  (stop for good: "
+                f"systemctl --user disable --now {SERVICE_NAME})"
+            )
+
+    # --- install ---
+
+    def run(self, ctx: Context) -> Outcome:
+        settings = ctx.settings()
+        mailmind = ctx.which("mailmind")
+        cmd = f"{mailmind or 'mailmind'} --config {ctx.config_path} run"
+        if not (ctx.platform.startswith("linux") or ctx.platform == "darwin"):
+            ctx.say(MANUAL_SERVICE.format(platform=ctx.platform, cmd=cmd))
+            return skipped("unsupported platform; start mailmind yourself (see above)")
+        if not mailmind:
+            return failed(
+                "could not find the installed `mailmind` command on PATH",
+                "install it with `uv tool install --editable .` (see README, Install) and make "
+                "sure ~/.local/bin is on PATH, then rerun mailmind init",
+            )
+        mailmind = os.path.abspath(mailmind)
+        argv = [mailmind, "--config", str(ctx.config_path.resolve()), "run"]
+        path = service_path(ctx, settings, mailmind)
+        kind = "launchd agent" if ctx.platform == "darwin" else "systemd user service"
+        ctx.say(
+            f"mailmind can run in the background as a {kind}: it starts now and at every login,\n"
+            f"syncs mail, sends alerts and the digest, and answers the Telegram chat.\n"
+            f"Command: {' '.join(argv)}"
+        )
+        answer = ctx.ask("Install and start it now? [Y/n] ")
+        if answer.lower() not in ("", "y", "yes"):
+            return skipped(f"not installed; run `{cmd}` yourself when you want mailmind to work")
+        if ctx.platform == "darwin":
+            return self._install_mac(ctx, argv, path)
+        return self._install_linux(ctx, argv, path)
+
+    def _install_linux(self, ctx: Context, argv: list[str], path: str) -> Outcome:
+        unit = self._unit_file(ctx)
+        try:
+            _write_private(unit, systemd_unit(argv, path).encode(), mode=0o644)
+        except OSError as exc:
+            return failed(f"could not write {unit}: {exc}", "check the permissions of that folder")
+        ctx.say(f"Wrote {unit}")
+        for args in (("daemon-reload",), ("enable", "--now", SERVICE_NAME)):
+            code, out = self._systemctl(ctx, *args)
+            if code != 0:
+                return failed(
+                    f"`systemctl --user {' '.join(args)}` failed: {out.strip() or code}",
+                    "make sure systemd user services work here (`systemctl --user status`; "
+                    "over ssh/sudo, log in directly as your user), then rerun mailmind init",
+                )
+        # A unit that was already running keeps its old command line until restarted.
+        self._systemctl(ctx, "restart", SERVICE_NAME)
+        ctx.say(f"Started; checking that it keeps running ({ctx.service_wait:g}s)...")
+        ctx.sleep(ctx.service_wait)
+        if not self._linux_running(ctx):
+            _, logs = ctx.run_cmd(
+                ["journalctl", "--user", "-u", SERVICE_NAME, "-n", "20", "--no-pager"]
+            )
+            ctx.say(f"Last log lines:\n{logs.rstrip()}")
+            return failed(
+                "the service started but is not running",
+                f"fix the error in the log lines above (run `{' '.join(argv)}` in a terminal to "
+                f"see it directly), then rerun mailmind init; full logs: "
+                f"journalctl --user -u {SERVICE_NAME}",
+            )
+        self._linger_hint(ctx)
+        self._how_to(ctx)
+        return ok(f"mailmind is running as a systemd user service ({unit}).")
+
+    def _linger_hint(self, ctx: Context) -> None:
+        user = ctx.env.get("USER") or getpass.getuser()
+        code, out = ctx.run_cmd(["loginctl", "show-user", user, "--property=Linger", "--value"])
+        if code == 0 and out.strip() == "yes":
+            return
+        ctx.say(LINGER_NOTE.format(user=user))
+
+    def _install_mac(self, ctx: Context, argv: list[str], path: str) -> Outcome:
+        plist, log_file = self._plist_file(ctx), self._log_file(ctx)
+        try:
+            log_file.parent.mkdir(parents=True, exist_ok=True)
+            _write_private(plist, launchd_plist(argv, path, log_file), mode=0o644)
+        except OSError as exc:
+            return failed(f"could not write {plist}: {exc}", "check the permissions of that folder")
+        ctx.say(f"Wrote {plist}")
+        target = self._target(ctx)
+        if ctx.run_cmd(["launchctl", "print", target])[0] == 0:
+            ctx.run_cmd(["launchctl", "bootout", target])  # reload with the new plist
+        code, out = ctx.run_cmd(["launchctl", "bootstrap", f"gui/{ctx.uid}", str(plist)])
+        if code != 0:
+            code, out2 = ctx.run_cmd(["launchctl", "load", "-w", str(plist)])
+            out = f"{out.strip()}\n{out2.strip()}".strip()
+        if code != 0:
+            return failed(
+                f"launchctl could not load {plist}: {out or code}",
+                f"run `launchctl bootstrap gui/{ctx.uid} {plist}` in a terminal to see why, "
+                "then rerun mailmind init",
+            )
+        ctx.say(f"Loaded; checking that it keeps running ({ctx.service_wait:g}s)...")
+        ctx.sleep(ctx.service_wait)
+        if not self._mac_running(ctx):
+            try:
+                logs = "\n".join(log_file.read_text(errors="replace").splitlines()[-20:])
+            except OSError:
+                logs = "(no log file yet)"
+            ctx.say(f"Last log lines ({log_file}):\n{logs}")
+            return failed(
+                "the launchd agent loaded but mailmind is not running",
+                f"fix the error in the log lines above (run `{' '.join(argv)}` in a terminal to "
+                "see it directly), then rerun mailmind init",
+            )
+        self._how_to(ctx)
+        return ok(f"mailmind is running as a launchd agent ({plist}).")
+
+
 # --- runner ----------------------------------------------------------------------------------
 
 
 def default_steps() -> list[Step]:
-    return [ConfigStep(), ClaudeStep(), GmailStep(), TelegramStep()]
+    return [ConfigStep(), ClaudeStep(), GmailStep(), TelegramStep(), ServiceStep()]
 
 
 def run_wizard(ctx: Context, steps: Sequence[Step] | None = None) -> int:
@@ -659,7 +937,7 @@ def run_wizard(ctx: Context, steps: Sequence[Step] | None = None) -> int:
             status.append((step.name, "failed"))
             code = 1
             break
-        status.append((step.name, "done"))
+        status.append((step.name, "skipped" if outcome.skipped else "done"))
     status.extend((s.name, "not reached") for s in steps[len(status) :])
     ctx.say("\nSummary:")
     for name, state in status:

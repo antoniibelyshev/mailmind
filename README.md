@@ -49,6 +49,14 @@ that already work (so it is safe to rerun) and stops at the first failure with h
 3. Gmail: walks through the Google Cloud Console (see Gmail setup below), copies the
    downloaded client JSON to the credentials path (mode 0600), runs the browser sign-in and
    shows the authorized address.
+4. Telegram: walks through creating a bot with BotFather, finds your chat, sends a test
+   message and saves the token and chat id to the env file (mode 0600).
+5. Background service: asks first, then installs `mailmind run` as a systemd user service
+   (Linux, `~/.config/systemd/user/mailmind.service`) or a launchd agent (macOS,
+   `~/Library/LaunchAgents/com.mailmind.plist`), starts it, checks a few seconds later that it
+   is still running (else shows the last log lines) and prints how to see its logs and stop it.
+   Declining is fine (shown as skipped). On Linux, a user service stops when you log out
+   unless linger is on: `sudo loginctl enable-linger $USER` (init only prints this).
 
 It needs an interactive terminal unless every step is already done.
 
@@ -165,8 +173,8 @@ CLI equivalents: `mailmind digest [--send]`, `mailmind sync`, `mailmind triage`,
 Both need a Claude backend (an `ANTHROPIC_API_KEY` or a `claude` login, see Claude access),
 the Telegram variables and a prior `mailmind auth`. Run cron/launchd/systemd as the same user
 that did the `claude` login, with a `PATH` that finds `claude`. mailmind
-reads `~/.config/mailmind/env` itself (see Configuration), so the `EnvironmentFile=` and `.`
-sourcing below are optional when the secrets are in that file.
+reads `~/.config/mailmind/env` itself (see Configuration), so the service files below need no
+secrets and the `.` sourcing in the cron line is optional when the secrets are in that file.
 
 - `mailmind run`: one long-running process. Every `sync.interval_minutes` it runs
   sync → triage → alerts, sends the digest when due, and answers the chat. The cycle runs in
@@ -183,8 +191,13 @@ Cron (every 10 minutes; the digest goes out on the first tick after `digest.time
 */10 * * * * . ~/.config/mailmind/env && ~/.local/bin/mailmind tick >> ~/.local/state/mailmind.log 2>&1
 ```
 
+`mailmind init` writes and starts the service files below for you (step 5); these are
+equivalents for doing it by hand. Use the full path of `mailmind` and, with the `claude`
+backend, put the directory of `claude` on `PATH`.
+
 systemd user unit, `~/.config/systemd/user/mailmind.service`
-(`systemctl --user enable --now mailmind`; env file holds `KEY=value` lines, mode 0600):
+(`systemctl --user daemon-reload && systemctl --user enable --now mailmind`; logs:
+`journalctl --user -u mailmind -f`):
 
 ```
 [Unit]
@@ -192,7 +205,7 @@ Description=mailmind
 After=network-online.target
 
 [Service]
-EnvironmentFile=%h/.config/mailmind/env
+Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
 ExecStart=%h/.local/bin/mailmind run
 Restart=on-failure
 RestartSec=30
@@ -202,7 +215,9 @@ WantedBy=default.target
 ```
 
 launchd (macOS), `~/Library/LaunchAgents/com.mailmind.plist`
-(`launchctl load ~/Library/LaunchAgents/com.mailmind.plist`):
+(`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.mailmind.plist`, or the older
+`launchctl load -w ...`; stop: `launchctl bootout gui/$(id -u)/com.mailmind`). No secrets go
+in the plist: mailmind reads them from `~/.config/mailmind/env`.
 
 ```
 <?xml version="1.0" encoding="UTF-8"?>
@@ -212,17 +227,14 @@ launchd (macOS), `~/Library/LaunchAgents/com.mailmind.plist`
   <key>ProgramArguments</key><array>
     <string>/Users/you/.local/bin/mailmind</string><string>run</string></array>
   <key>EnvironmentVariables</key><dict>
-    <!-- optional: only for backend = "api"; not needed with a claude login -->
-    <key>ANTHROPIC_API_KEY</key><string>...</string>
-    <key>MAILMIND_TELEGRAM_TOKEN</key><string>...</string>
-    <key>MAILMIND_TELEGRAM_CHAT_ID</key><string>...</string>
+    <!-- launchd's default PATH is minimal; add the directory of `claude` -->
+    <key>PATH</key><string>/Users/you/.local/bin:/usr/local/bin:/usr/bin:/bin</string>
   </dict>
+  <key>StandardOutPath</key><string>/Users/you/Library/Logs/mailmind.log</string>
+  <key>StandardErrorPath</key><string>/Users/you/Library/Logs/mailmind.log</string>
   <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
 </dict></plist>
 ```
-
-launchd's default `PATH` is minimal and often lacks `claude`; set `[llm] claude_path` in the
-config to its full path.
 
 ## Assistant and older mail
 
