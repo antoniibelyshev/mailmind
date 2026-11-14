@@ -13,11 +13,16 @@ uv run ruff check . && uv run ruff format --check .
 
 ## Install
 
-From the checkout, install mailmind as a command:
+From the checkout, install mailmind as a command, then run the guided setup:
 
 ```
 uv tool install --editable .
+mailmind init
 ```
+
+`mailmind init` is all the setup there is: config, Claude, Gmail, Telegram and the background
+service. [docs/setup-walkthrough.md](docs/setup-walkthrough.md) shows a full run on a clean
+machine with every prompt. The sections below are manual reference.
 
 This puts `mailmind` on your PATH (`~/.local/bin`); run `uv tool update-shell` if that
 directory is not on PATH yet. The install is editable, so code changes are picked up; re-run
@@ -27,7 +32,7 @@ the command (add `--reinstall`) after changing dependencies in `pyproject.toml`.
 
 Commands (global options: `--config PATH`, `--version`):
 
-- `init`: guided first-time setup (see below).
+- `init`: guided first-time setup (see below and [docs/setup-walkthrough.md](docs/setup-walkthrough.md)).
 - `auth`: authorize read-only Gmail access (opens a browser).
 - `sync [--backfill DAYS]`: sync Gmail into the local database.
 - `triage [--limit N]`: classify untriaged threads with Claude.
