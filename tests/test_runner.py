@@ -7,6 +7,7 @@ from conftest import NOW, add_thread
 from mailmind import runner
 from mailmind.bot import Bot
 from mailmind.config import Settings
+from mailmind.gmail import AuthError
 from mailmind.runner import SYNC_BUSY
 from mailmind.sync import SyncResult
 from mailmind.telegram import TelegramError
@@ -50,6 +51,27 @@ def test_errors_are_isolated_and_reported(conn, sender):
     res = pipeline(conn, sender, sync=bad_sync).tick()
     assert res.failed and "sync failed: ConnectionError" in res.summary()
     assert "Triaged 1" in res.summary() and "Alerts sent: 1" in res.summary()
+
+
+def test_auth_error_logs_one_line_without_traceback(conn, sender, caplog):
+    def unauthorized(c):
+        raise AuthError("not authorized; run `mailmind auth` first")
+
+    with caplog.at_level(logging.ERROR, logger="mailmind.run"):
+        res = pipeline(conn, sender, sync=unauthorized).tick()
+    assert "sync failed: AuthError: not authorized" in res.summary()
+    recs = [r for r in caplog.records if r.name == "mailmind.run"]
+    assert len(recs) == 1 and recs[0].exc_info is None
+    assert recs[0].getMessage().startswith("sync failed: AuthError: not authorized")
+
+
+def test_unexpected_error_logs_traceback(conn, sender, caplog):
+    def bad(c):
+        raise ConnectionError("offline")
+
+    with caplog.at_level(logging.ERROR, logger="mailmind.run"):
+        pipeline(conn, sender, sync=bad).tick()
+    assert any(r.exc_info for r in caplog.records)
 
 
 def test_without_telegram_alerts_and_digest_are_skipped(conn):
