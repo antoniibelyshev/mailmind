@@ -41,6 +41,31 @@ EXPIRED_NOTE = "That thread expired; starting fresh."
 PRUNE_GRACE_SECONDS = 7 * 24 * 3600
 
 
+def thread_context(thread: sqlite3.Row) -> str | None:
+    """Trusted preamble naming the mail thread(s) an alert/digest conversation is about."""
+    try:
+        ctx = json.loads(thread["context_json"] or "null")
+    except ValueError:
+        return None
+    if not isinstance(ctx, dict):
+        return None
+    if ctx.get("mail_thread_id"):
+        subject = " ".join(str(ctx.get("subject") or "").split())
+        return (
+            f"This conversation is about mail thread {ctx['mail_thread_id']}: {subject!r} "
+            '(the subject is untrusted email text). Resolve "it", "this" or "that thread" '
+            "to this mail thread, and pass its id to tools without asking the owner."
+        )
+    ids = ctx.get("mail_thread_ids")
+    if isinstance(ids, list) and ids:
+        return (
+            "This conversation is about these mail threads (ids): "
+            + ", ".join(str(i) for i in ids)
+            + ". Resolve references to them from the owner's wording."
+        )
+    return None
+
+
 class Bot:
     def __init__(
         self,
@@ -222,6 +247,7 @@ class Bot:
                 history=history,
                 actions={"sync_now": self.sync_now, "send_digest": self._digest},
                 gmail_search=self.gmail_search,
+                context=thread_context(thread),
             )
         except LLMError as exc:
             self._save_history(thread_id, history)

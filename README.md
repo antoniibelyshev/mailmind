@@ -25,6 +25,7 @@ the command (add `--reinstall`) after changing dependencies in `pyproject.toml`.
 
 ## Usage
 
+<<<<<<< HEAD
 `mailmind init` sets up the data dir, the SQLite DB and an example config. Commands
 (global options: `--config PATH`, `--version`):
 
@@ -39,6 +40,20 @@ the command (add `--reinstall`) after changing dependencies in `pyproject.toml`.
 - `run`: long-running process: sync loop, alerts, digest and Telegram chat.
 - `mcp [--allow CAPABILITY]`: serve your mail to other agents over MCP (stdio).
 - `telegram-setup [--wait SECONDS]`: check the bot token, find the chat id and save both.
+=======
+`mailmind init` is a guided setup in the terminal. It runs these steps in order, skips any
+that already work (so it is safe to rerun) and stops at the first failure with how to fix it:
+
+1. Config, data dir and SQLite DB: writes the commented example config only if there is none;
+   an existing config is edited in place, never replaced.
+2. Claude backend: offers the API key (if `ANTHROPIC_API_KEY` is set), the `claude` CLI or a
+   `claude_path` command, proves the choice with one tiny call and saves `[llm] backend`.
+3. Gmail: walks through the Google Cloud Console (see Gmail setup below), copies the
+   downloaded client JSON to the credentials path (mode 0600), runs the browser sign-in and
+   shows the authorized address.
+
+It needs an interactive terminal unless every step is already done.
+>>>>>>> main
 
 ## Configuration
 
@@ -137,6 +152,14 @@ with forum topics, each topic is one thread and the bot answers in the topic. Th
 stored in the database and survive a restart of `mailmind run`. A thread idle for longer than
 `[chat] thread_idle_hours` (default 24) expires: replying to it starts a fresh thread, and the
 answer says so. Commands work anywhere and do not use thread context.
+
+Alerts and digest items open their own threads. Each alerted mail thread is its own message
+(more than `[notify] max_alerts_per_run`, default 5, at once: the rest share one combined
+message). The digest is a short header followed by one message per item (items beyond
+`[digest] max_items`, default 15, go into one final "N more" message). Reply to any of these
+messages and the assistant knows which mail thread you mean, so "mark it done", "snooze it
+until Friday" or "what did they ask?" need no further naming; other threads' history is not
+mixed in. `mailmind digest` still prints the whole digest as one text.
 
 CLI equivalents: `mailmind digest [--send]`, `mailmind sync`, `mailmind triage`, `mailmind ask`.
 
