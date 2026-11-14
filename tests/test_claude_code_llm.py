@@ -70,6 +70,14 @@ def test_invalid_claude_path_is_config_error(bad):
         make_llm(settings("claude-code", path=bad), which=lambda n: None)
 
 
+def test_auto_detected_path_with_spaces_is_one_program():
+    fake = Fake(envelope(structured_output={"a": 1}))
+    make_llm(settings(), which=lambda n: "/x/bin dir/claude", runner=fake).complete_json(
+        model="m", system="s", user="u", tool_name="t", schema={}
+    )
+    assert fake.calls[0][0][0] == "/x/bin dir/claude"
+
+
 def test_result_string_fallback():
     fake = Fake(envelope(result='{"a": 2}'))
     assert llm(fake).complete_json(model="m", system="s", user="u", tool_name="t", schema={}) == {

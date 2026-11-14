@@ -361,7 +361,11 @@ def make_llm(
     key = settings.secrets.anthropic_api_key
     if backend == "api" or (backend == "auto" and key):
         return AnthropicLLM(key, max_tokens=max_tokens)
-    path = settings.claude_path or (which or shutil.which)("claude")
+    path = settings.claude_path
+    if not path:
+        # Auto-detected: a single program, so quote it against shlex splitting.
+        found = (which or shutil.which)("claude")
+        path = shlex.quote(found) if found else None
     if backend == "claude-code" or path:
         try:
             return ClaudeCodeLLM(path or "claude", runner=runner)
