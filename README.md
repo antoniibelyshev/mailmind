@@ -136,6 +136,14 @@ stored in the database and survive a restart of `mailmind run`. A thread idle fo
 `[chat] thread_idle_hours` (default 24) expires: replying to it starts a fresh thread, and the
 answer says so. Commands work anywhere and do not use thread context.
 
+Alerts and digest items open their own threads. Each alerted mail thread is its own message
+(more than `[notify] max_alerts_per_run`, default 5, at once: the rest share one combined
+message). The digest is a short header followed by one message per item (items beyond
+`[digest] max_items`, default 15, go into one final "N more" message). Reply to any of these
+messages and the assistant knows which mail thread you mean, so "mark it done", "snooze it
+until Friday" or "what did they ask?" need no further naming; other threads' history is not
+mixed in. `mailmind digest` still prints the whole digest as one text.
+
 CLI equivalents: `mailmind digest [--send]`, `mailmind sync`, `mailmind triage`, `mailmind ask`.
 
 ## Running: `run` vs cron
