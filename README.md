@@ -25,7 +25,20 @@ the command (add `--reinstall`) after changing dependencies in `pyproject.toml`.
 
 ## Usage
 
-`mailmind init` creates the data dir, the SQLite DB and an example config.
+`mailmind init` sets up the data dir, the SQLite DB and an example config. Commands
+(global options: `--config PATH`, `--version`):
+
+- `init`: first-time setup.
+- `auth`: authorize read-only Gmail access (opens a browser).
+- `sync [--backfill DAYS]`: sync Gmail into the local database.
+- `triage [--limit N]`: classify untriaged threads with Claude.
+- `list [--category CAT]`: print triaged threads.
+- `ask "question"`: ask a question about your stored mail.
+- `digest [--send]`: print the daily digest, or send it to Telegram.
+- `tick`: one-shot sync, triage, alerts and digest, for cron.
+- `run`: long-running process: sync loop, alerts, digest and Telegram chat.
+- `mcp [--allow CAPABILITY]`: serve your mail to other agents over MCP (stdio).
+- `telegram-setup [--wait SECONDS]`: check the bot token, find the chat id and save both.
 
 ## Configuration
 
@@ -129,7 +142,9 @@ CLI equivalents: `mailmind digest [--send]`, `mailmind sync`, `mailmind triage`,
 
 ## Running: `run` vs cron
 
-Both need `ANTHROPIC_API_KEY`, the Telegram variables and a prior `mailmind auth`. mailmind
+Both need a Claude backend (an `ANTHROPIC_API_KEY` or a `claude` login, see Claude access),
+the Telegram variables and a prior `mailmind auth`. Run cron/launchd/systemd as the same user
+that did the `claude` login, with a `PATH` that finds `claude`. mailmind
 reads `~/.config/mailmind/env` itself (see Configuration), so the `EnvironmentFile=` and `.`
 sourcing below are optional when the secrets are in that file.
 
@@ -177,6 +192,7 @@ launchd (macOS), `~/Library/LaunchAgents/com.mailmind.plist`
   <key>ProgramArguments</key><array>
     <string>/Users/you/.local/bin/mailmind</string><string>run</string></array>
   <key>EnvironmentVariables</key><dict>
+    <!-- optional: only for backend = "api"; not needed with a claude login -->
     <key>ANTHROPIC_API_KEY</key><string>...</string>
     <key>MAILMIND_TELEGRAM_TOKEN</key><string>...</string>
     <key>MAILMIND_TELEGRAM_CHAT_ID</key><string>...</string>
@@ -184,6 +200,9 @@ launchd (macOS), `~/Library/LaunchAgents/com.mailmind.plist`
   <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
 </dict></plist>
 ```
+
+launchd's default `PATH` is minimal and often lacks `claude`; set `[llm] claude_path` in the
+config to its full path.
 
 ## Assistant and older mail
 
