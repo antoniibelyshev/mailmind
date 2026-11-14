@@ -14,6 +14,7 @@ from pathlib import Path
 from . import db, notify, triage
 from .bot import Bot
 from .config import Settings
+from .gmail import AuthError
 from .llm import make_llm
 from .notify import Sender
 from .sync import SyncResult
@@ -72,7 +73,10 @@ class Pipeline:
         try:
             result.parts.append(fn())
         except Exception as exc:  # keep going: log and report, never crash the loop
-            log.exception("%s failed", name)
+            if isinstance(exc, AuthError):  # expected and user-actionable: no traceback
+                log.error("%s failed: %s: %s", name, type(exc).__name__, exc)
+            else:
+                log.exception("%s failed", name)
             result.errors.append(f"{name} failed: {type(exc).__name__}: {str(exc)[:200]}")
 
     def cycle(self, conn: sqlite3.Connection | None = None) -> CycleResult:
