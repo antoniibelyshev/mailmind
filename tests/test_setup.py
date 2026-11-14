@@ -1,4 +1,5 @@
 import json
+import plistlib
 import stat
 import tomllib
 
@@ -87,8 +88,41 @@ def fake_telegram(**attrs):
     return type("FT", (FakeTelegram,), {"sent": [], "tokens": [], **attrs})
 
 
+class FakeRunner:
+    """Records commands; answers (code, output) by the longest matching argv prefix.
+
+    A rule's value may be a list: each call pops the next answer (the last one repeats)."""
+
+    def __init__(self, rules=None):
+        self.rules = dict(rules or {})
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv):
+        argv = list(argv)
+        self.calls.append(argv)
+        for n in range(len(argv), 0, -1):
+            ans = self.rules.get(tuple(argv[:n]))
+            if ans is not None:
+                if isinstance(ans, list):
+                    return ans.pop(0) if len(ans) > 1 else ans[0]
+                return ans
+        return 0, ""
+
+    def ran(self, *prefix):
+        return [c for c in self.calls if tuple(c[: len(prefix)]) == prefix]
+
+
 def make_ctx(
-    tmp_path, answers=(), tty=True, env=None, which=None, llm=None, gmail=None, telegram=None
+    tmp_path,
+    answers=(),
+    tty=True,
+    env=None,
+    which=None,
+    llm=None,
+    gmail=None,
+    telegram=None,
+    runner=None,
+    platform="linux",
 ):
     cfg = tmp_path / "conf" / "config.toml"
     io = FakeIO(answers, tty)
@@ -102,6 +136,11 @@ def make_ctx(
         telegram_client=telegram or FakeTelegram,
         clock=FakeClock(),
         telegram_wait=30,
+        run_cmd=runner or FakeRunner(),
+        platform=platform,
+        home=tmp_path / "home",
+        uid=501,
+        sleep=lambda s: None,
     )
 
 
@@ -328,10 +367,13 @@ def test_wizard_rerun_when_all_done_changes_nothing_without_tty(tmp_path):
     ctx = make_ctx(tmp_path, tty=False, env=TG_ENV)
     write_config(ctx, tmp_path)
     assert setup.ConfigStep().run(ctx).ok
+    unit = setup.ServiceStep()._unit_file(ctx)
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\n")
     before = ctx.config_path.read_text()
     assert setup.run_wizard(ctx) == 0
     assert ctx.config_path.read_text() == before
-    assert ctx.io.text.count("skipped (already done)") == 4
+    assert ctx.io.text.count("skipped (already done)") == 5
     assert not ctx.io.prompts
 
 
@@ -437,4 +479,194 @@ def test_telegram_step_send_failure_and_unconfirmed_do_not_save(tmp_path):
 
 def test_default_steps_telegram_after_gmail():
     names = [type(s).__name__ for s in setup.default_steps()]
-    assert names[-2:] == ["GmailStep", "TelegramStep"]
+    assert names[-3:-1] == ["GmailStep", "TelegramStep"]
+
+
+# --- background service step -----------------------------------------------------------------
+
+MAILMIND_BIN = "/home/me/.local/bin/mailmind"
+CLAUDE_BIN = "/opt/claude/bin/claude"
+
+
+def svc_ctx(tmp_path, answers=("y",), platform="linux", rules=None, config=None, env=None):
+    runner = FakeRunner(rules)
+    bins = {"mailmind": MAILMIND_BIN, "claude": CLAUDE_BIN}
+    ctx = make_ctx(
+        tmp_path,
+        answers=answers,
+        env=env if env is not None else dict(TG_ENV),
+        which=bins.get,
+        runner=runner,
+        platform=platform,
+    )
+    write_config(
+        ctx, tmp_path, config if config is not None else '[llm]\nbackend = "claude-code"\n'
+    )
+    return ctx, runner
+
+
+LINUX_NOT_RUNNING = {("systemctl", "--user", "is-active"): (3, "")}
+
+
+def test_service_linux_installs_unit_and_starts_it(tmp_path):
+    ctx, runner = svc_ctx(tmp_path)
+    step = setup.ServiceStep()
+    assert not step.is_done(ctx)
+    out = step.run(ctx)
+    assert out.ok and not out.skipped
+    unit = tmp_path / "home" / ".config" / "systemd" / "user" / "mailmind.service"
+    text = unit.read_text()
+    config = str(ctx.config_path.resolve())
+    assert f'ExecStart="{MAILMIND_BIN}" "--config" "{config}" "run"' in text
+    assert 'Environment="PATH=/opt/claude/bin:/home/me/.local/bin:' in text
+    assert "WantedBy=default.target" in text
+    assert "1:tok" not in text and "EnvironmentFile" not in text
+    assert runner.ran("systemctl", "--user", "daemon-reload")
+    assert runner.ran("systemctl", "--user", "enable", "--now", "mailmind")
+    assert runner.calls.index(["systemctl", "--user", "daemon-reload"]) < runner.calls.index(
+        ["systemctl", "--user", "enable", "--now", "mailmind"]
+    )
+    assert "journalctl --user -u mailmind -f" in ctx.io.text
+    assert "systemctl --user stop mailmind" in ctx.io.text
+    assert "loginctl enable-linger" in ctx.io.text  # linger not reported as on
+    assert not runner.ran("sudo")
+    assert step.is_done(ctx)
+
+
+def test_service_linux_no_linger_note_when_linger_on(tmp_path):
+    rules = {("loginctl", "show-user"): (0, "yes\n")}
+    ctx, _ = svc_ctx(tmp_path, rules=rules)
+    assert setup.ServiceStep().run(ctx).ok
+    assert "enable-linger" not in ctx.io.text
+
+
+def test_service_linux_done_needs_unit_enabled_and_active(tmp_path):
+    ctx, _ = svc_ctx(tmp_path)
+    step = setup.ServiceStep()
+    assert not step.is_done(ctx)  # no unit file
+    unit = step._unit_file(ctx)
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\n")
+    assert step.is_done(ctx)
+    ctx.run_cmd = FakeRunner({("systemctl", "--user", "is-enabled"): (1, "disabled")})
+    assert not step.is_done(ctx)
+    ctx.run_cmd = FakeRunner(LINUX_NOT_RUNNING)
+    assert not step.is_done(ctx)
+
+
+def test_service_linux_not_running_shows_logs_and_fix(tmp_path):
+    rules = {
+        **LINUX_NOT_RUNNING,
+        ("journalctl",): (0, "mailmind[1]: error: MAILMIND_TELEGRAM_TOKEN must be set\n"),
+    }
+    ctx, runner = svc_ctx(tmp_path, rules=rules)
+    out = setup.ServiceStep().run(ctx)
+    assert not out.ok and "not running" in out.message
+    assert "MAILMIND_TELEGRAM_TOKEN must be set" in ctx.io.text
+    assert "rerun mailmind init" in out.fix
+    assert runner.ran("journalctl", "--user", "-u", "mailmind")
+
+
+def test_service_linux_systemctl_failure(tmp_path):
+    rules = {("systemctl", "--user", "daemon-reload"): (1, "Failed to connect to bus")}
+    ctx, _ = svc_ctx(tmp_path, rules=rules)
+    out = setup.ServiceStep().run(ctx)
+    assert not out.ok and "Failed to connect to bus" in out.message and out.fix
+
+
+def test_service_api_backend_path_has_no_claude_dir(tmp_path):
+    ctx, _ = svc_ctx(tmp_path, config='[llm]\nbackend = "api"\n')
+    assert setup.ServiceStep().run(ctx).ok
+    text = setup.ServiceStep()._unit_file(ctx).read_text()
+    assert "/opt/claude/bin" not in text and "/home/me/.local/bin" in text
+
+
+def test_service_claude_path_with_env_uses_program_dir(tmp_path):
+    cfg = '[llm]\nbackend = "claude-code"\nclaude_path = "CLAUDE_CONFIG_DIR=/x /srv/c/claude"\n'
+    ctx, _ = svc_ctx(tmp_path, config=cfg)
+    settings = ctx.settings()
+    assert setup.service_path(ctx, settings, MAILMIND_BIN).startswith("/srv/c:/home/me/.local/bin")
+
+
+def test_service_declined_is_skipped_and_wizard_prints_it(tmp_path):
+    ctx, runner = svc_ctx(tmp_path, answers=["n"])
+    out = setup.ServiceStep().run(ctx)
+    assert out.ok and out.skipped and "mailmind --config" in out.message
+    assert not setup.ServiceStep()._unit_file(ctx).exists()
+    assert not runner.ran("systemctl", "--user", "enable", "--now", "mailmind")
+
+    ctx, _ = svc_ctx(tmp_path, answers=["n"])
+    assert setup.run_wizard(ctx, [setup.ServiceStep()]) == 0
+    assert "Background service: skipped" in ctx.io.text
+
+
+def test_service_fails_without_installed_mailmind(tmp_path):
+    ctx, _ = svc_ctx(tmp_path)
+    ctx.which = lambda name: None
+    out = setup.ServiceStep().run(ctx)
+    assert not out.ok and "uv tool install" in out.fix
+
+
+def test_service_macos_writes_plist_without_secrets_and_bootstraps(tmp_path):
+    rules = {("launchctl", "print"): [(113, "not found"), (0, "\tstate = running\n")]}
+    ctx, runner = svc_ctx(tmp_path, platform="darwin", rules=rules)
+    step = setup.ServiceStep()
+    assert not step.is_done(ctx)
+    out = step.run(ctx)
+    assert out.ok
+    plist_file = tmp_path / "home" / "Library" / "LaunchAgents" / "com.mailmind.plist"
+    raw = plist_file.read_bytes()
+    data = plistlib.loads(raw)
+    assert data["Label"] == "com.mailmind"
+    assert data["ProgramArguments"] == [
+        MAILMIND_BIN,
+        "--config",
+        str(ctx.config_path.resolve()),
+        "run",
+    ]
+    assert set(data["EnvironmentVariables"]) == {"PATH"}
+    assert data["EnvironmentVariables"]["PATH"].startswith("/opt/claude/bin:")
+    assert data["RunAtLoad"] and data["KeepAlive"]
+    assert b"1:tok" not in raw and b"TELEGRAM" not in raw
+    assert runner.ran("launchctl", "bootstrap", "gui/501", str(plist_file))
+    assert not runner.ran("launchctl", "load")
+    assert not runner.ran("launchctl", "bootout")
+    assert "tail -f" in ctx.io.text and "launchctl bootout gui/501/com.mailmind" in ctx.io.text
+    assert step.is_done(ctx)
+
+
+def test_service_macos_falls_back_to_load(tmp_path):
+    rules = {
+        ("launchctl", "print"): [(113, ""), (0, "state = running")],
+        ("launchctl", "bootstrap"): (5, "Bootstrap failed: 5: Input/output error"),
+    }
+    ctx, runner = svc_ctx(tmp_path, platform="darwin", rules=rules)
+    assert setup.ServiceStep().run(ctx).ok
+    plist_file = setup.ServiceStep()._plist_file(ctx)
+    assert runner.ran("launchctl", "load", "-w", str(plist_file))
+
+
+def test_service_macos_not_running_shows_log_tail(tmp_path):
+    rules = {("launchctl", "print"): (0, "state = spawn scheduled")}
+    ctx, runner = svc_ctx(tmp_path, platform="darwin", rules=rules)
+    log = setup.ServiceStep()._log_file(ctx)
+    log.parent.mkdir(parents=True)
+    log.write_text("".join(f"line {i}\n" for i in range(30)) + "error: no Gmail token\n")
+    out = setup.ServiceStep().run(ctx)
+    assert not out.ok and "not running" in out.message and out.fix
+    assert "error: no Gmail token" in ctx.io.text and "line 5\n" not in ctx.io.text
+    assert runner.ran("launchctl", "bootout", "gui/501/com.mailmind")  # was loaded: reloaded
+
+
+def test_service_unsupported_platform_prints_manual_instructions(tmp_path):
+    ctx, runner = svc_ctx(tmp_path, platform="win32")
+    step = setup.ServiceStep()
+    assert not step.is_done(ctx)
+    out = step.run(ctx)
+    assert out.ok and out.skipped
+    assert "mailmind tick" in ctx.io.text and "--config" in ctx.io.text
+    assert runner.calls == []
+
+
+def test_default_steps_service_is_last():
+    assert type(setup.default_steps()[-1]).__name__ == "ServiceStep"
