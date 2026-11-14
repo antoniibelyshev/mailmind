@@ -1,7 +1,15 @@
-"""Telegram chat handling: authorization, commands and free-text Q&A."""
+"""Telegram chat handling: authorization, commands and free-text Q&A in threads.
+
+Each conversation is a thread with its own assistant history, stored in SQLite
+(chat_threads, chat_messages) so it survives a restart. A message joins a thread when it
+replies to one of the thread's messages (the owner's or the bot's) or is written in the forum
+topic bound to it; anything else starts a new thread. Threads idle longer than
+[chat] thread_idle_hours expire: replying to one starts a fresh thread.
+"""
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 from collections.abc import Callable
@@ -23,7 +31,14 @@ Examples: "what needs a reply?", "mark the invoice thread as done", \
 /digest: send the digest now
 /todo: open reply/action items
 /sync: sync, triage and alert now
-/help: this message"""
+/help: this message
+
+Each message starts a new conversation; reply to a message to continue its conversation."""
+
+EXPIRED_NOTE = "That thread expired; starting fresh."
+# Expired threads are kept this long before they are pruned, so a late reply still gets the
+# "expired" note instead of silently starting over.
+PRUNE_GRACE_SECONDS = 7 * 24 * 3600
 
 
 class Bot:
@@ -46,10 +61,17 @@ class Bot:
         self.sync_now = sync_now
         self.gmail_search = gmail_search
         self.clock = clock
-        self.history: list[dict[str, str]] = []
+        self._topic: int | None = None  # forum topic of the update being handled
 
-    def reply(self, html_text: str) -> None:
-        self.client.send_message(self.chat_id, html_text)
+    def reply(self, html_text: str, reply_to: int | None = None) -> list[int]:
+        """Send to the chat (in the current forum topic, if any); returns the sent ids."""
+        kwargs: dict[str, int] = {}
+        if reply_to is not None:
+            kwargs["reply_to_message_id"] = reply_to
+        if self._topic is not None:
+            kwargs["message_thread_id"] = self._topic
+        ids = self.client.send_message(self.chat_id, html_text, **kwargs)
+        return [i for i in (ids or []) if isinstance(i, int)]
 
     def handle_update(self, update: dict[str, Any]) -> None:
         """Serve the configured chat only; anything else is dropped without a reply."""
@@ -63,9 +85,23 @@ class Bot:
         text = msg.get("text")
         if not isinstance(text, str) or not text.strip():
             return
-        self.handle_text(text.strip())
+        topic = msg.get("message_thread_id")
+        self._topic = topic if msg.get("is_topic_message") and isinstance(topic, int) else None
+        reply_to = msg.get("reply_to_message")
+        reply_id = reply_to.get("message_id") if isinstance(reply_to, dict) else None
+        message_id = msg.get("message_id")
+        try:
+            self.handle_text(
+                text.strip(),
+                message_id=message_id if isinstance(message_id, int) else None,
+                reply_to=reply_id if isinstance(reply_id, int) else None,
+            )
+        finally:
+            self._topic = None
 
-    def handle_text(self, text: str) -> None:
+    def handle_text(
+        self, text: str, *, message_id: int | None = None, reply_to: int | None = None
+    ) -> None:
         if text.startswith("/"):
             command = text.split()[0][1:].split("@")[0].lower()
             handler = {
@@ -80,7 +116,7 @@ class Bot:
                 return
             self.reply(f"Unknown command. {HELP}")
             return
-        self._chat(text)
+        self._chat(text, message_id, reply_to)
 
     def _help(self) -> None:
         self.reply(HELP)
@@ -98,32 +134,106 @@ class Bot:
         self.reply(escape(result))
         return result
 
-    def _chat(self, text: str) -> None:
+    # --- threads -------------------------------------------------------------------------
+
+    def _now_ts(self) -> int:
+        return int(self.clock().timestamp())
+
+    def _expired(self, row: sqlite3.Row, now: int) -> bool:
+        return now - row["last_active_at"] > self.settings.chat_thread_idle_hours * 3600
+
+    def _thread_for(self, reply_to: int | None) -> tuple[sqlite3.Row, bool]:
+        """The thread a message belongs to, and whether the thread it continued had expired.
+
+        Order: a reply to a known message, then the current forum topic, then a new thread.
+        """
+        now = self._now_ts()
+        row = None
+        if reply_to is not None:
+            row = self.conn.execute(
+                "SELECT t.* FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id "
+                "WHERE m.message_id = ?",
+                (reply_to,),
+            ).fetchone()
+        if row is None and self._topic is not None:
+            row = self.conn.execute(
+                "SELECT * FROM chat_threads WHERE topic_id = ? AND kind = 'chat' "
+                "ORDER BY id DESC LIMIT 1",
+                (self._topic,),
+            ).fetchone()
+        if row is not None and not self._expired(row, now):
+            return row, False
+        return self._new_thread(now), row is not None
+
+    def _new_thread(self, now: int) -> sqlite3.Row:
+        cutoff = now - int(self.settings.chat_thread_idle_hours * 3600) - PRUNE_GRACE_SECONDS
+        with self.conn:
+            self.conn.execute(
+                "DELETE FROM chat_messages WHERE thread_id IN "
+                "(SELECT id FROM chat_threads WHERE last_active_at < ?)",
+                (cutoff,),
+            )
+            self.conn.execute("DELETE FROM chat_threads WHERE last_active_at < ?", (cutoff,))
+            cur = self.conn.execute(
+                "INSERT INTO chat_threads (topic_id, kind, history_json, created_at, "
+                "last_active_at) VALUES (?, 'chat', '[]', ?, ?)",
+                (self._topic, now, now),
+            )
+        return self.conn.execute(
+            "SELECT * FROM chat_threads WHERE id = ?", (cur.lastrowid,)
+        ).fetchone()
+
+    def _record(self, thread_id: int, message_ids: list[int | None]) -> None:
+        with self.conn:
+            self.conn.executemany(
+                "INSERT OR REPLACE INTO chat_messages (message_id, thread_id) VALUES (?, ?)",
+                [(m, thread_id) for m in message_ids if m is not None],
+            )
+
+    def _save_history(self, thread_id: int, history: list[dict[str, str]]) -> None:
+        with self.conn:
+            self.conn.execute(
+                "UPDATE chat_threads SET history_json = ?, last_active_at = ? WHERE id = ?",
+                (json.dumps(history[-assistant.MAX_HISTORY :]), self._now_ts(), thread_id),
+            )
+
+    def _chat(self, text: str, message_id: int | None = None, reply_to: int | None = None) -> None:
         if self.llm is None:
             self.reply(
                 "The assistant is not available: set ANTHROPIC_API_KEY, or install Claude Code "
                 "and log in (run `claude` once)."
             )
             return
+        thread, expired = self._thread_for(reply_to)
+        thread_id = thread["id"]
+        self._record(thread_id, [message_id])
+        try:
+            history = json.loads(thread["history_json"] or "[]")
+        except ValueError:
+            history = []
+        prefix = f"<i>{EXPIRED_NOTE}</i>\n\n" if expired else ""
+        # No transaction is held during the (slow) assistant call: the cycle thread may write.
         try:
             answer = assistant.ask(
                 self.conn,
                 self.llm,
                 self.settings,
                 text,
-                history=self.history,
+                history=history,
                 actions={"sync_now": self.sync_now, "send_digest": self._digest},
                 gmail_search=self.gmail_search,
             )
         except LLMError as exc:
-            self.reply(f"Sorry, I could not answer: {escape(str(exc))}")
+            self._save_history(thread_id, history)
+            ids = self.reply(f"{prefix}Sorry, I could not answer: {escape(str(exc))}", message_id)
+            self._record(thread_id, ids)
             return
-        self.history += [
+        history += [
             {"role": "user", "content": text},
             {"role": "assistant", "content": answer},
         ]
-        del self.history[: -assistant.MAX_HISTORY]
-        self.reply(escape(answer))
+        self._save_history(thread_id, history)
+        self._record(thread_id, self.reply(prefix + escape(answer), message_id))
 
     def process_updates(self, updates: list[dict[str, Any]]) -> int | None:
         """Handle each update (one failing never blocks the rest); return the next offset."""

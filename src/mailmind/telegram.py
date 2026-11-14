@@ -94,14 +94,31 @@ class TelegramClient:
             payload["offset"] = offset
         return self.call("getUpdates", payload, timeout=timeout + 10) or []
 
-    def send_message(self, chat_id: int | str, html_text: str) -> None:
+    def send_message(
+        self,
+        chat_id: int | str,
+        html_text: str,
+        *,
+        reply_to_message_id: int | None = None,
+        message_thread_id: int | None = None,
+    ) -> list[int]:
+        """Send (split if long); returns the sent message ids, one per chunk."""
+        ids: list[int] = []
         for chunk in split_message(html_text):
-            self.call(
-                "sendMessage",
-                {
-                    "chat_id": chat_id,
-                    "text": chunk,
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": True,
-                },
-            )
+            payload: dict[str, Any] = {
+                "chat_id": chat_id,
+                "text": chunk,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            }
+            if reply_to_message_id is not None:
+                payload["reply_parameters"] = {
+                    "message_id": reply_to_message_id,
+                    "allow_sending_without_reply": True,
+                }
+            if message_thread_id is not None:
+                payload["message_thread_id"] = message_thread_id
+            result = self.call("sendMessage", payload)
+            if isinstance(result, dict) and isinstance(result.get("message_id"), int):
+                ids.append(result["message_id"])
+        return ids

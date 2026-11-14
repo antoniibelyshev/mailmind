@@ -80,3 +80,19 @@ def test_errors_never_leak_token():
     s = FakeSession({"ok": False, "description": "Forbidden"})
     with pytest.raises(TelegramError, match="Forbidden"):
         TelegramClient("SECRET", s).send_message(1, "x")
+
+
+def test_send_message_returns_ids_and_replies_in_topic():
+    s = FakeSession(
+        {"ok": True, "result": {"message_id": 7}}, {"ok": True, "result": {"message_id": 8}}
+    )
+    ids = TelegramClient("T", s).send_message(
+        42, "a" * 5000, reply_to_message_id=3, message_thread_id=9
+    )
+    assert ids == [7, 8]
+    for _, payload, _ in s.calls:
+        assert payload["reply_parameters"] == {"message_id": 3, "allow_sending_without_reply": True}
+        assert payload["message_thread_id"] == 9
+    s = FakeSession({"ok": True, "result": {"message_id": 1}})
+    TelegramClient("T", s).send_message(42, "x")
+    assert "reply_parameters" not in s.calls[0][1] and "message_thread_id" not in s.calls[0][1]

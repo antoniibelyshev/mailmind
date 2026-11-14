@@ -106,3 +106,13 @@ def test_update_env_file_updates_keys_keeps_lines_and_is_0600(tmp_path):
     )
     assert path.stat().st_mode & 0o777 == 0o600
     assert [p.name for p in path.parent.iterdir()] == ["env"]
+
+
+def test_chat_thread_idle_hours(tmp_path):
+    assert load_settings(tmp_path / "missing.toml", env={}).chat_thread_idle_hours == 24
+    cfg = tmp_path / "c.toml"
+    cfg.write_text("[chat]\nthread_idle_hours = 6\n")
+    assert load_settings(cfg, env={}).chat_thread_idle_hours == 6
+    cfg.write_text("[chat]\nthread_idle_hours = 0\n")
+    with pytest.raises(ValueError, match="thread_idle_hours"):
+        load_settings(cfg, env={})

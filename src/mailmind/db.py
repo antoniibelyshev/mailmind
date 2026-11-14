@@ -71,6 +71,23 @@ MIGRATIONS: list[str] = [
         created_at INTEGER NOT NULL
     );
     """,
+    """
+    CREATE TABLE chat_threads (
+        id INTEGER PRIMARY KEY,
+        topic_id INTEGER,
+        kind TEXT NOT NULL DEFAULT 'chat',
+        context_json TEXT,
+        history_json TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        last_active_at INTEGER NOT NULL
+    );
+    CREATE INDEX idx_chat_threads_topic ON chat_threads(topic_id);
+    CREATE TABLE chat_messages (
+        message_id INTEGER PRIMARY KEY,
+        thread_id INTEGER NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE
+    );
+    CREATE INDEX idx_chat_messages_thread ON chat_messages(thread_id);
+    """,
 ]
 
 
