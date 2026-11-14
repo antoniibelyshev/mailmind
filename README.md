@@ -25,7 +25,18 @@ the command (add `--reinstall`) after changing dependencies in `pyproject.toml`.
 
 ## Usage
 
-`mailmind init` creates the data dir, the SQLite DB and an example config.
+`mailmind init` is a guided setup in the terminal. It runs these steps in order, skips any
+that already work (so it is safe to rerun) and stops at the first failure with how to fix it:
+
+1. Config, data dir and SQLite DB: writes the commented example config only if there is none;
+   an existing config is edited in place, never replaced.
+2. Claude backend: offers the API key (if `ANTHROPIC_API_KEY` is set), the `claude` CLI or a
+   `claude_path` command, proves the choice with one tiny call and saves `[llm] backend`.
+3. Gmail: walks through the Google Cloud Console (see Gmail setup below), copies the
+   downloaded client JSON to the credentials path (mode 0600), runs the browser sign-in and
+   shows the authorized address.
+
+It needs an interactive terminal unless every step is already done.
 
 ## Configuration
 

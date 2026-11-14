@@ -17,7 +17,6 @@ from datetime import datetime
 from . import __version__, assistant, db, gmail, notify, runner, triage
 from .bot import Bot
 from .config import (
-    EXAMPLE_CONFIG,
     Settings,
     load_settings,
     parse_mcp_allow,
@@ -29,20 +28,9 @@ from .telegram import TelegramClient, TelegramError
 
 
 def cmd_init(args: argparse.Namespace) -> int:
-    cfg_path = resolve_config_path(args.config, os.environ)
-    if not cfg_path.exists():
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        cfg_path.write_text(EXAMPLE_CONFIG)
-        print(f"Wrote example config: {cfg_path}")
-    else:
-        print(f"Config exists: {cfg_path}")
-    settings = load_settings(cfg_path)
-    settings.data_dir.mkdir(parents=True, exist_ok=True)
-    conn = db.connect(settings.db_path)
-    version = db.schema_version(conn)
-    conn.close()
-    print(f"Database ready: {settings.db_path} (schema v{version})")
-    return 0
+    from .setup import Context, run_wizard
+
+    return run_wizard(Context(resolve_config_path(args.config, os.environ)))
 
 
 def cmd_auth(args: argparse.Namespace) -> int:
@@ -346,7 +334,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"mailmind {__version__}")
     parser.add_argument("--config", help="path to config.toml (env: MAILMIND_CONFIG)")
     sub = parser.add_subparsers(dest="command", required=True)
-    p_init = sub.add_parser("init", help="create data dir, database and example config")
+    p_init = sub.add_parser(
+        "init", help="guided setup: config, database, Claude and Gmail (safe to rerun)"
+    )
     p_init.set_defaults(func=cmd_init)
     p_auth = sub.add_parser("auth", help="authorize read-only Gmail access (opens a browser)")
     p_auth.set_defaults(func=cmd_auth)
