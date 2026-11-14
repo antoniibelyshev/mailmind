@@ -2,6 +2,7 @@ import json
 import plistlib
 import stat
 import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -670,3 +671,89 @@ def test_service_unsupported_platform_prints_manual_instructions(tmp_path):
 
 def test_default_steps_service_is_last():
     assert type(setup.default_steps()[-1]).__name__ == "ServiceStep"
+
+
+# --- end to end: clean machine ---------------------------------------------------------------
+
+
+def clean_machine_ctx(tmp_path, monkeypatch, answers, tty=True):
+    """A context for a clean home: nothing exists yet, every external system is a fake."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    authorized = []
+
+    def gmail(settings, interactive):
+        if not authorized and not interactive:
+            raise RuntimeError("no token yet")
+        assert settings.credentials_file.is_file()
+        authorized.append(True)
+        return "me@example.com"
+
+    bins = {"mailmind": MAILMIND_BIN, "claude": CLAUDE_BIN}
+    ctx = make_ctx(
+        tmp_path,
+        answers=answers,
+        tty=tty,
+        which=bins.get,
+        llm=_llm_working_for("claude-code"),  # fails until the wizard saves a backend
+        gmail=gmail,
+        telegram=fake_telegram(),
+    )
+    return ctx, authorized
+
+
+def test_wizard_end_to_end_from_clean_home_then_rerun_skips_everything(tmp_path, monkeypatch):
+    client = _client_file(tmp_path / "client_secret_1.json")
+    answers = [
+        "1",  # Claude Code login
+        str(client),  # downloaded OAuth client JSON
+        "1234:bot-secret",  # BotFather token (hidden prompt)
+        "y",  # test message arrived
+        "y",  # install the service
+    ]
+    ctx, authorized = clean_machine_ctx(tmp_path, monkeypatch, answers)
+    assert not ctx.config_path.exists()
+
+    assert setup.run_wizard(ctx) == 0
+    text = ctx.io.text
+    for name in ("Config, data directory and database", "Claude backend", "Gmail access"):
+        assert f"  {name}: done" in text
+    for name in ("Telegram bot", "Background service"):
+        assert f"  {name}: done" in text
+    assert "skipped" not in text.split("Summary:")[1]
+    assert text.rstrip().endswith("All set.")
+    assert not ctx.io.answers  # every scripted answer was consumed by a prompt
+    assert authorized
+    data = tmp_path / "home" / ".local" / "share" / "mailmind"
+    assert (data / "mailmind.db").is_file()
+    assert stat.S_IMODE((data / "credentials.json").stat().st_mode) == 0o600
+    assert tomllib.loads(ctx.config_path.read_text())["llm"] == {"backend": "claude-code"}
+    env_file = ctx.settings().env_file
+    assert "MAILMIND_TELEGRAM_CHAT_ID=42" in env_file.read_text()
+    assert setup.ServiceStep()._unit_file(ctx).is_file()
+
+    # A rerun (even without a terminal) finds everything working and changes nothing.
+    ctx.io.tty = False
+    ctx.io.out.clear()
+    ctx.io.prompts.clear()
+    before = [p.read_bytes() for p in (ctx.config_path, env_file)]
+    assert setup.run_wizard(ctx) == 0
+    assert ctx.io.text.count("skipped (already done)") == 5
+    assert not ctx.io.prompts
+    assert [p.read_bytes() for p in (ctx.config_path, env_file)] == before
+
+
+def test_walkthrough_doc_quotes_the_wizard_text():
+    doc = (Path(__file__).parent.parent / "docs" / "setup-walkthrough.md").read_text()
+    intro = setup.CLAUDE_INTRO.split("{env_file}")[0]
+    for text in (intro, setup.GMAIL_WALKTHROUGH, setup.BOTFATHER_WALKTHROUGH):
+        assert text.strip() in doc
+    for step in setup.default_steps():
+        assert f"] {step.name}" in doc
+    for prompt in (
+        "Which one should mailmind use? [1-2, default 1]: ",
+        "Path of the downloaded JSON file (empty to stop): ",
+        "Telegram bot token (input hidden): ",
+        "Did the message 'mailmind test message' arrive in Telegram? [Y/n] ",
+        "Install and start it now? [Y/n] ",
+    ):
+        assert prompt in doc
