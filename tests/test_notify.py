@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -82,11 +83,45 @@ def test_alerts_sent_once_and_marked(conn, sender):
     assert len(sender.sent) == 2
 
 
-def test_many_alerts_are_batched(conn, sender):
-    for i in range(notify.BATCH_THRESHOLD + 1):
+def chat_thread_for(conn, message_id):
+    return conn.execute(
+        "SELECT t.* FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id "
+        "WHERE m.message_id = ?",
+        (message_id,),
+    ).fetchone()
+
+
+def test_each_alert_is_its_own_chat_thread(conn, sender):
+    add_thread(conn, "a", subject="First", priority=5)
+    add_thread(conn, "b", subject="Second", priority=4)
+    notify.send_alerts(conn, Settings(), sender, "9", NOW)
+    ctxs = []
+    for mid in sender.ids:
+        t = chat_thread_for(conn, mid)
+        assert t["kind"] == "alert"
+        ctxs.append(json.loads(t["context_json"]))
+    assert ctxs == [
+        {"mail_thread_id": "a", "subject": "First"},
+        {"mail_thread_id": "b", "subject": "Second"},
+    ]
+
+
+def test_alerts_beyond_the_limit_share_one_message_and_thread(conn, sender):
+    for i in range(7):
+        add_thread(conn, f"t{i}", priority=5, last_message_at=NOW.timestamp() - i)
+    assert notify.send_alerts(conn, Settings(), sender, "9", NOW) == 7
+    assert len(sender.sent) == 6 and "2 more important threads" in sender.sent[-1][1]
+    ctx = json.loads(chat_thread_for(conn, sender.ids[-1])["context_json"])
+    assert len(ctx["mail_thread_ids"]) == 2
+    assert conn.execute("SELECT COUNT(*) FROM chat_threads").fetchone()[0] == 6
+    assert conn.execute("SELECT COUNT(*) FROM threads WHERE notified_at IS NULL").fetchone()[0] == 0
+
+
+def test_max_alerts_per_run_setting(conn, sender):
+    for i in range(3):
         add_thread(conn, f"t{i}", priority=5)
-    assert notify.send_alerts(conn, Settings(), sender, "9", NOW) == 6
-    assert len(sender.sent) == 1 and "6 important threads" in sender.sent[0][1]
+    notify.send_alerts(conn, Settings(notify_max_alerts_per_run=1), sender, "9", NOW)
+    assert len(sender.sent) == 2
 
 
 def test_failed_send_leaves_thread_unnotified(conn):
@@ -113,7 +148,7 @@ def test_quiet_hours_hold_alerts_for_digest(conn, sender):
     assert notify.send_alerts(conn, settings, sender, "9", at(9)) == 0
     # ...it goes out in the digest, which then marks it notified.
     notify.send_digest(conn, settings, sender, "9", at(9))
-    assert "Held during quiet hours" in sender.sent[0][1] and "Held one" in sender.sent[0][1]
+    assert "Held during quiet hours" in sender.sent[1][1] and "Held one" in sender.sent[1][1]
     assert conn.execute("SELECT notified_at FROM threads").fetchone()[0] is not None
 
 
@@ -125,13 +160,29 @@ def test_digest_content_and_scheduling(conn, sender):
     add_thread(conn, "d", subject="Finished", category="needs-reply", done=1)
     settings = Settings()
     assert notify.send_digest_if_due(conn, settings, sender, "9", NOW)
-    text = sender.sent[0][1]
+    assert len(sender.sent) == 4  # header + three items
+    text = "\n".join(t for _, t in sender.sent)
     assert "1 to reply · 1 to act on · 1 notable FYI" in text
     assert "Reply me" in text and "Do it" in text and "Action: by Fri" in text
     assert "Notable" in text and "Junk" not in text and "Finished" not in text
     assert not notify.send_digest_if_due(conn, settings, sender, "9", NOW + timedelta(hours=1))
     assert notify.send_digest_if_due(conn, settings, sender, "9", NOW + timedelta(days=1))
-    assert len(sender.sent) == 2
+    assert len(sender.sent) == 7  # FYI is only notable for a day
+
+
+def test_digest_items_are_threads_and_extras_are_summarised(conn, sender):
+    for i in range(4):
+        add_thread(conn, f"r{i}", subject=f"Item {i}", category="needs-reply", priority=3)
+    notify.send_digest(conn, Settings(digest_max_items=3), sender, "9", NOW)
+    assert "Daily digest" in sender.sent[0][1] and "Item" not in sender.sent[0][1]
+    assert len(sender.sent) == 5 and "1 more" in sender.sent[-1][1]
+    first = chat_thread_for(conn, sender.ids[1])
+    assert first["kind"] == "digest-item"
+    assert json.loads(first["context_json"])["mail_thread_id"].startswith("r")
+    last = json.loads(chat_thread_for(conn, sender.ids[-1])["context_json"])
+    assert last["mail_thread_id"].startswith("r")  # a single leftover keeps a single id
+    # the CLI text is still one message
+    assert "Item 0" in notify.build_digest(conn, Settings(), NOW)[0]
 
 
 def test_on_demand_digest_does_not_consume_the_daily_one(conn, sender):

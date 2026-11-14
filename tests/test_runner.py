@@ -37,7 +37,7 @@ def test_tick_runs_sync_triage_alerts_and_digest(conn, sender):
     res = p.tick()
     assert order == ["sync", "triage"] and not res.failed
     assert "Alerts sent: 1" in res.summary() and "Digest sent" in res.summary()
-    assert len(sender.sent) == 2  # alert + digest
+    assert len(sender.sent) == 3  # alert + digest header + digest item
     assert p.tick().summary().count("Digest sent") == 0  # not due again today
 
 

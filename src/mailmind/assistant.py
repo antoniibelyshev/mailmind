@@ -425,6 +425,7 @@ def ask(
     max_iterations: int = MAX_ITERATIONS,
     actions: Actions | None = None,
     gmail_search: GmailSearch | None = None,
+    context: str | None = None,
 ) -> str:
     """Answer `question` from the DB. `history` is prior {role, content} text turns."""
     messages: list[dict[str, Any]] = [
@@ -434,6 +435,8 @@ def ask(
     ]
     messages.append({"role": "user", "content": question})
     system = build_system_prompt(settings)
+    if context:
+        system += f"\n{context}\n"
     tools = TOOLS + STATE_TOOLS + [ACTION_TOOLS[n] for n in ACTION_TOOLS if n in (actions or {})]
     if gmail_search is not None:
         tools.append(GMAIL_TOOL)

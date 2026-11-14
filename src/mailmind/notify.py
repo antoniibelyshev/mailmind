@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime
 from email.utils import parseaddr
@@ -12,13 +13,12 @@ from .config import Settings, parse_clock, parse_quiet_hours
 from .telegram import escape
 from .triage import is_vip
 
-BATCH_THRESHOLD = 5  # more eligible threads than this are sent as one batched message
 DIGEST_SECTION_LIMIT = 10
 DIGEST_KEY = "last_digest_date"
 
 
 class Sender(Protocol):
-    def send_message(self, chat_id: int | str, html_text: str) -> None: ...
+    def send_message(self, chat_id: int | str, html_text: str) -> list[int] | None: ...
 
 
 def in_quiet_hours(spec: str | None, now: datetime) -> bool:
@@ -87,13 +87,48 @@ def _mark_notified(conn: sqlite3.Connection, ids: list[str], ts: int) -> None:
         conn.executemany("UPDATE threads SET notified_at = ? WHERE id = ?", [(ts, i) for i in ids])
 
 
+def _new_chat_thread(
+    conn: sqlite3.Connection, kind: str, context: dict, message_ids: list[int], ts: int
+) -> None:
+    """Record a chat thread for sent messages, so a reply to any of them routes to it."""
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO chat_threads (kind, context_json, history_json, created_at, "
+            "last_active_at) VALUES (?, ?, '[]', ?, ?)",
+            (kind, json.dumps(context), ts, ts),
+        )
+        conn.executemany(
+            "INSERT OR REPLACE INTO chat_messages (message_id, thread_id) VALUES (?, ?)",
+            [(m, cur.lastrowid) for m in message_ids if isinstance(m, int)],
+        )
+
+
+def _send_thread(
+    conn: sqlite3.Connection,
+    client: Sender,
+    chat_id: str,
+    text: str,
+    kind: str,
+    rows: list[sqlite3.Row],
+    ts: int,
+) -> None:
+    """Send one message that opens its own chat thread about `rows` (mail threads)."""
+    if len(rows) == 1:
+        context: dict = {"mail_thread_id": rows[0]["id"], "subject": rows[0]["subject"] or ""}
+    else:
+        context = {"mail_thread_ids": [r["id"] for r in rows]}
+    ids = client.send_message(chat_id, text)
+    _new_chat_thread(conn, kind, context, list(ids or []), ts)
+
+
 def send_alerts(
     conn: sqlite3.Connection, settings: Settings, client: Sender, chat_id: str, now: datetime
 ) -> int:
-    """Alert once per thread (batched if many). Quiet hours hold alerts for the digest.
+    """Alert once per thread, each as its own chat thread. Quiet hours hold alerts for the digest.
 
-    Returns the number of threads notified. A thread is marked notified only after its
-    message was sent, so a failed send is retried on the next pass.
+    At most [notify] max_alerts_per_run get their own message; the rest share one combined
+    message (one chat thread). Returns the number of threads notified. A thread is marked
+    notified only after its message was sent, so a failed send is retried on the next pass.
     """
     ts = int(now.timestamp())
     pending = select_alerts(conn, settings, ts)
@@ -105,14 +140,16 @@ def send_alerts(
                 "UPDATE threads SET alert_held = 1 WHERE id = ?", [(r["id"],) for r, _ in pending]
             )
         return 0
-    if len(pending) > BATCH_THRESHOLD:
-        body = "\n\n".join(_item(r, s) for r, s in pending)
-        client.send_message(chat_id, f"🔔 <b>{len(pending)} important threads</b>\n\n{body}")
-        _mark_notified(conn, [r["id"] for r, _ in pending], ts)
-        return len(pending)
-    for r, sender in pending:
-        client.send_message(chat_id, f"🔔 {_item(r, sender)}")
+    limit = settings.notify_max_alerts_per_run
+    for r, sender in pending[:limit]:
+        _send_thread(conn, client, chat_id, f"🔔 {_item(r, sender)}", "alert", [r], ts)
         _mark_notified(conn, [r["id"]], ts)
+    rest = pending[limit:]
+    if rest:
+        body = "\n\n".join(_item(r, s) for r, s in rest)
+        text = f"🔔 <b>{len(rest)} more important threads</b>\n\n{body}"
+        _send_thread(conn, client, chat_id, text, "alert", [r for r, _ in rest], ts)
+        _mark_notified(conn, [r["id"] for r, _ in rest], ts)
     return len(pending)
 
 
@@ -175,6 +212,34 @@ def build_digest(
     return "\n".join(lines).strip(), [r["id"] for r, _ in held]
 
 
+def _digest_items(
+    conn: sqlite3.Connection, settings: Settings, now: datetime
+) -> tuple[list[tuple[str, sqlite3.Row]], list[str]]:
+    """(label, thread) per digest item, deduplicated, and the ids of held alerts included."""
+    ts = int(now.timestamp())
+    held = [r for r, _ in _eligible(conn, settings, held=True, now=ts)]
+    clause, params = state.open_clause(ts)
+    fyi = conn.execute(
+        f"SELECT t.* FROM threads t WHERE t.category = 'fyi' AND t.priority >= 3 AND {clause} "
+        "AND t.triaged_at >= ? ORDER BY t.priority DESC, t.last_message_at DESC",
+        [*params, ts - 86400],
+    ).fetchall()
+    groups = [
+        ("Held during quiet hours", held),
+        ("Needs reply", _open_items(conn, "needs_reply", ts)),
+        ("Needs action", _open_items(conn, "needs_action", ts)),
+        ("Notable FYI", fyi),
+    ]
+    seen: set[str] = set()
+    items = []
+    for label, rows in groups:
+        for r in rows:
+            if r["id"] not in seen:
+                seen.add(r["id"])
+                items.append((label, r))
+    return items, [r["id"] for r in held]
+
+
 def send_digest(
     conn: sqlite3.Connection,
     settings: Settings,
@@ -183,10 +248,25 @@ def send_digest(
     now: datetime,
     scheduled: bool = False,
 ) -> None:
-    """Send the digest; held alerts it contained count as notified. `scheduled` records the day."""
-    text, held_ids = build_digest(conn, settings, now)
-    client.send_message(chat_id, text)
-    _mark_notified(conn, held_ids, int(now.timestamp()))
+    """Send the digest as a header plus one chat thread per item; held alerts count as notified.
+
+    Items beyond [digest] max_items go into one final "N more" message (one chat thread).
+    `scheduled` records the day.
+    """
+    ts = int(now.timestamp())
+    header = build_digest(conn, settings, now)[0].split("\n\n", 1)[0]
+    items, held_ids = _digest_items(conn, settings, now)
+    client.send_message(chat_id, header)
+    limit = settings.digest_max_items
+    for label, r in items[:limit]:
+        text = f"<i>{label}</i>\n{_item(r, state.latest_sender(conn, r['id']))}"
+        _send_thread(conn, client, chat_id, text, "digest-item", [r], ts)
+    rest = [r for _, r in items[limit:]]
+    if rest:
+        lines = [f"<b>{len(rest)} more</b>"]
+        lines += [f"• {escape(r['subject'] or '(no subject)')}" for r in rest]
+        _send_thread(conn, client, chat_id, "\n".join(lines), "digest-item", rest, ts)
+    _mark_notified(conn, held_ids, ts)
     if scheduled:
         with conn:
             conn.execute(

@@ -72,7 +72,7 @@ def test_command_routing(conn, sender):
     bot.handle_text("/todo")
     assert "Reply me" in sender.sent[-1][1]
     bot.handle_text("/digest@my_bot")  # group-style suffix
-    assert "Daily digest" in sender.sent[-1][1]
+    assert any("Daily digest" in t for _, t in sender.sent)
     bot.handle_text("/sync")
     assert synced == [1] and sender.sent[-1][1] == "done!"
     bot.handle_text("/nope")
@@ -243,3 +243,30 @@ def test_long_expired_threads_are_pruned(conn, sender):
         2,
         sender.ids[-1],
     }
+
+
+def test_reply_to_an_alert_gets_the_mail_thread_as_context(conn, sender):
+    from mailmind import notify
+
+    add_thread(conn, "t1", subject="Invoice <due>", priority=5)
+    add_thread(conn, "t2", subject="Other", priority=5)
+    notify.send_alerts(conn, Settings(), sender, CHAT, NOW)
+    llm = FakeLLM(
+        ChatTurn(tool_calls=[ToolCall("1", "mark_done", {"id": "t1"})]),
+        ChatTurn(text="Done."),
+    )
+    bot = make_bot(conn, sender, llm)
+    bot.handle_update(msg("mark it done", 50, reply_to=sender.ids[0]))
+    assert conn.execute("SELECT id FROM threads WHERE done = 1").fetchall()[0][0] == "t1"
+    assert "mail thread t1" in llm.calls[0]["system"] and "Invoice" in llm.calls[0]["system"]
+    assert "t2" not in llm.calls[0]["system"]
+    assert contents(llm.calls[0]) == ["mark it done"]
+    # the answer continues the same alert thread
+    bot.handle_update(msg("thanks", 51, reply_to=sender.ids[-1]))
+    assert "mail thread t1" in llm.calls[-1]["system"]
+
+
+def test_plain_chat_has_no_mail_thread_context(conn, sender):
+    llm = FakeLLM(ChatTurn(text="ok"))
+    make_bot(conn, sender, llm).handle_update(msg("hi", 1))
+    assert "This conversation is about" not in llm.calls[0]["system"]

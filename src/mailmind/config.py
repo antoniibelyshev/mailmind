@@ -61,9 +61,11 @@ EXAMPLE_CONFIG = """\
 
 [digest]
 # time = "08:00"   # local time of the daily digest
+# max_items = 15   # items sent as their own message; the rest go into one "N more" message
 
 [notify]
 # min_priority = 4              # alert on threads with priority >= this (or from a VIP)
+# max_alerts_per_run = 5        # more alerts than this at once: the rest go in one message
 # quiet_hours = "22:00-07:00"   # hold alerts for the digest during this local-time window
 
 [chat]
@@ -101,6 +103,8 @@ class Settings:
     vip_senders: tuple[str, ...] = ()
     triage_batch_limit: int = 20
     notify_min_priority: int = 4
+    notify_max_alerts_per_run: int = 5
+    digest_max_items: int = 15
     quiet_hours: str | None = None
     llm_backend: str = "auto"
     claude_path: str | None = None
@@ -250,6 +254,12 @@ def load_settings(
     idle_hours = float(chat.get("thread_idle_hours", defaults.chat_thread_idle_hours))
     if idle_hours <= 0:
         raise ValueError(f"invalid [chat] thread_idle_hours {idle_hours!r}, expected > 0")
+    max_alerts = int(notify.get("max_alerts_per_run", defaults.notify_max_alerts_per_run))
+    max_items = int(digest.get("max_items", defaults.digest_max_items))
+    if max_alerts < 1:
+        raise ValueError(f"invalid [notify] max_alerts_per_run {max_alerts!r}, expected >= 1")
+    if max_items < 1:
+        raise ValueError(f"invalid [digest] max_items {max_items!r}, expected >= 1")
     creds_raw = sync.get("credentials_path")
     return Settings(
         data_dir=Path(data.get("data_dir", defaults.data_dir)).expanduser(),
@@ -264,6 +274,8 @@ def load_settings(
         vip_senders=tuple(str(v).lower() for v in triage.get("vip_senders", ())),
         triage_batch_limit=int(triage.get("batch_limit", defaults.triage_batch_limit)),
         notify_min_priority=int(notify.get("min_priority", defaults.notify_min_priority)),
+        notify_max_alerts_per_run=max_alerts,
+        digest_max_items=max_items,
         quiet_hours=quiet_hours,
         llm_backend=backend,
         claude_path=claude_path,
