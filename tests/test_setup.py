@@ -7,8 +7,10 @@ import pytest
 from mailmind import setup
 from mailmind.config import EXAMPLE_CONFIG
 from mailmind.llm import LLMError
+from mailmind.telegram import TelegramError
 
 SECRET = "sk-ant-secret-value"
+TG_ENV = {"MAILMIND_TELEGRAM_TOKEN": "1:tok", "MAILMIND_TELEGRAM_CHAT_ID": "42"}
 
 
 class FakeIO(setup.IO):
@@ -44,7 +46,50 @@ class FakeLLM:
         return {"ok": True}
 
 
-def make_ctx(tmp_path, answers=(), tty=True, env=None, which=None, llm=None, gmail=None):
+class FakeClock:
+    """Every reading advances 10s, so waiting loops end without sleeping."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        self.now += 10
+        return self.now
+
+
+class FakeTelegram:
+    token_ok = True
+    updates = [{"update_id": 1, "message": {"chat": {"id": 42, "type": "private"}}}]
+    send_error = None
+    sent: list = []
+    tokens: list = []
+
+    def __init__(self, token):
+        self.tokens.append(token)
+        self.token = token
+
+    def get_me(self):
+        if not self.token_ok:
+            raise TelegramError("getMe rejected: Unauthorized")
+        return {"username": "mybot"}
+
+    def get_updates(self, offset=None, timeout=25):
+        return list(self.updates)
+
+    def send_message(self, chat_id, text, **kw):
+        if self.send_error:
+            raise TelegramError(self.send_error)
+        self.sent.append((chat_id, text))
+        return [1]
+
+
+def fake_telegram(**attrs):
+    return type("FT", (FakeTelegram,), {"sent": [], "tokens": [], **attrs})
+
+
+def make_ctx(
+    tmp_path, answers=(), tty=True, env=None, which=None, llm=None, gmail=None, telegram=None
+):
     cfg = tmp_path / "conf" / "config.toml"
     io = FakeIO(answers, tty)
     return setup.Context(
@@ -54,6 +99,9 @@ def make_ctx(tmp_path, answers=(), tty=True, env=None, which=None, llm=None, gma
         make_llm=llm or (lambda s: FakeLLM()),
         which=which or (lambda name: None),
         gmail_profile=gmail or (lambda s, interactive: "me@example.com"),
+        telegram_client=telegram or FakeTelegram,
+        clock=FakeClock(),
+        telegram_wait=30,
     )
 
 
@@ -277,13 +325,13 @@ def test_gmail_step_reuses_existing_client_file(tmp_path):
 
 
 def test_wizard_rerun_when_all_done_changes_nothing_without_tty(tmp_path):
-    ctx = make_ctx(tmp_path, tty=False)
+    ctx = make_ctx(tmp_path, tty=False, env=TG_ENV)
     write_config(ctx, tmp_path)
     assert setup.ConfigStep().run(ctx).ok
     before = ctx.config_path.read_text()
     assert setup.run_wizard(ctx) == 0
     assert ctx.config_path.read_text() == before
-    assert ctx.io.text.count("skipped (already done)") == 3
+    assert ctx.io.text.count("skipped (already done)") == 4
     assert not ctx.io.prompts
 
 
@@ -307,6 +355,7 @@ def test_wizard_stops_at_first_failure_and_rerun_continues(tmp_path):
         which=lambda name: "/usr/bin/claude",
         llm=lambda s: FakeLLM(error="claude timed out after 180s"),
         gmail=lambda s, i: gmail_calls.append(i) or "me@example.com",
+        env=TG_ENV,
     )
     write_config(ctx, tmp_path)
     assert setup.run_wizard(ctx) == 1
@@ -320,3 +369,72 @@ def test_wizard_stops_at_first_failure_and_rerun_continues(tmp_path):
     assert "Config, data directory and database: skipped" in ctx.io.text
     assert "Claude backend: skipped" in ctx.io.text
     assert gmail_calls == [False]
+
+
+# --- telegram step ---------------------------------------------------------------------------
+
+
+def tg_ctx(tmp_path, answers=(), env=None, **attrs):
+    fake = fake_telegram(**attrs)
+    ctx = make_ctx(tmp_path, answers=answers, env=env, telegram=fake)
+    write_config(ctx, tmp_path)
+    return ctx, fake
+
+
+def test_telegram_step_skips_when_configured_and_getme_ok(tmp_path):
+    ctx, _ = tg_ctx(tmp_path, env=TG_ENV)
+    assert setup.TelegramStep().is_done(ctx)
+
+
+def test_telegram_step_not_done_when_unset_or_token_rejected(tmp_path):
+    ctx, _ = tg_ctx(tmp_path)
+    assert not setup.TelegramStep().is_done(ctx)
+    ctx, _ = tg_ctx(tmp_path, env=TG_ENV, token_ok=False)
+    assert not setup.TelegramStep().is_done(ctx)
+    ctx, _ = tg_ctx(tmp_path, env={"MAILMIND_TELEGRAM_TOKEN": "1:tok"})
+    assert not setup.TelegramStep().is_done(ctx)
+
+
+def test_telegram_step_success_saves_token_and_chat_privately(tmp_path):
+    ctx, fake = tg_ctx(tmp_path, answers=["1:secret-token", "y"])
+    out = setup.TelegramStep().run(ctx)
+    assert out.ok
+    assert "/newbot" in ctx.io.text and "end in" in ctx.io.text
+    assert fake.tokens[0] == "1:secret-token"
+    assert fake.sent and fake.sent[0][0] == 42
+    env_file = ctx.settings().env_file
+    assert env_file.read_text() == (
+        "MAILMIND_TELEGRAM_TOKEN=1:secret-token\nMAILMIND_TELEGRAM_CHAT_ID=42\n"
+    )
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+    assert "secret-token" not in ctx.io.text + out.message
+    assert setup.TelegramStep().is_done(ctx)
+
+
+def test_telegram_step_bad_token(tmp_path):
+    ctx, fake = tg_ctx(tmp_path, answers=["bad"], token_ok=False)
+    out = setup.TelegramStep().run(ctx)
+    assert not out.ok and "not accepted" in out.message and "BotFather" in out.fix
+    assert not ctx.settings().env_file.exists()
+
+
+def test_telegram_step_times_out_waiting_for_message(tmp_path):
+    ctx, _ = tg_ctx(tmp_path, answers=["1:tok"], updates=[])
+    out = setup.TelegramStep().run(ctx)
+    assert not out.ok and "no message reached the bot" in out.message and "Start" in out.fix
+    assert not ctx.settings().env_file.exists()
+
+
+def test_telegram_step_send_failure_and_unconfirmed_do_not_save(tmp_path):
+    ctx, _ = tg_ctx(tmp_path, answers=["1:tok"], send_error="sendMessage rejected: Forbidden")
+    out = setup.TelegramStep().run(ctx)
+    assert not out.ok and "Forbidden" in out.message and out.fix
+    ctx, _ = tg_ctx(tmp_path, answers=["1:tok", "n"])
+    out = setup.TelegramStep().run(ctx)
+    assert not out.ok and "did not arrive" in out.message and out.fix
+    assert not ctx.settings().env_file.exists()
+
+
+def test_default_steps_telegram_after_gmail():
+    names = [type(s).__name__ for s in setup.default_steps()]
+    assert names[-2:] == ["GmailStep", "TelegramStep"]
