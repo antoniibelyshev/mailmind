@@ -229,7 +229,7 @@ class ConfigStep:
     def run(self, ctx: Context) -> Outcome:
         cfg = ctx.config_path
         if not cfg.exists():
-            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             cfg.write_text(EXAMPLE_CONFIG)
             ctx.say(f"Wrote example config: {cfg}")
         else:
@@ -241,7 +241,9 @@ class ConfigStep:
                 f"the config file is invalid: {exc}", f"fix {cfg} and rerun mailmind init"
             )
         try:
-            settings.data_dir.mkdir(parents=True, exist_ok=True)
+            settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(settings.data_dir, 0o700)
+            os.chmod(cfg.parent, 0o700)
             conn = db.connect(settings.db_path)
             version = db.schema_version(conn)
             conn.close()
