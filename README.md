@@ -25,11 +25,9 @@ the command (add `--reinstall`) after changing dependencies in `pyproject.toml`.
 
 ## Usage
 
-<<<<<<< HEAD
-`mailmind init` sets up the data dir, the SQLite DB and an example config. Commands
-(global options: `--config PATH`, `--version`):
+Commands (global options: `--config PATH`, `--version`):
 
-- `init`: first-time setup.
+- `init`: guided first-time setup (see below).
 - `auth`: authorize read-only Gmail access (opens a browser).
 - `sync [--backfill DAYS]`: sync Gmail into the local database.
 - `triage [--limit N]`: classify untriaged threads with Claude.
@@ -40,7 +38,7 @@ the command (add `--reinstall`) after changing dependencies in `pyproject.toml`.
 - `run`: long-running process: sync loop, alerts, digest and Telegram chat.
 - `mcp [--allow CAPABILITY]`: serve your mail to other agents over MCP (stdio).
 - `telegram-setup [--wait SECONDS]`: check the bot token, find the chat id and save both.
-=======
+
 `mailmind init` is a guided setup in the terminal. It runs these steps in order, skips any
 that already work (so it is safe to rerun) and stops at the first failure with how to fix it:
 
@@ -53,7 +51,6 @@ that already work (so it is safe to rerun) and stops at the first failure with h
    shows the authorized address.
 
 It needs an interactive terminal unless every step is already done.
->>>>>>> main
 
 ## Configuration
 
