@@ -15,6 +15,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import time
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -22,8 +23,9 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from . import db
-from .config import EXAMPLE_CONFIG, Settings, load_settings
+from .config import EXAMPLE_CONFIG, Settings, load_settings, update_env_file
 from .llm import LLMError, make_llm, parse_claude_command
+from .telegram import TelegramClient, TelegramError
 
 
 @dataclass
@@ -54,6 +56,10 @@ class Context:
     which: Callable[[str], str | None] = shutil.which
     # gmail_profile(settings, interactive) -> email address; raises on any failure
     gmail_profile: Callable[[Settings, bool], str] = _default_gmail_profile
+    # telegram_client(token) -> TelegramClient-like; tests pass a fake
+    telegram_client: Callable[[str], Any] = TelegramClient
+    clock: Callable[[], float] = time.monotonic
+    telegram_wait: int = 120  # seconds to wait for the owner's first message to the bot
 
     def settings(self) -> Settings:
         return load_settings(self.config_path, self.env)
@@ -456,11 +462,173 @@ class GmailStep:
         return ok(f"Authorized as {email} (read-only). Token saved: {settings.token_path}")
 
 
+# --- step 4: Telegram ------------------------------------------------------------------------
+
+BOTFATHER_WALKTHROUGH = """\
+mailmind talks to you through a Telegram bot that belongs to you. Create it in the
+Telegram app (phone or desktop):
+
+ 1. Search for "BotFather" (the official bot has a blue check mark) and open the chat.
+ 2. Send /newbot
+ 3. BotFather asks for a name: this is the display name, anything you like (e.g. mailmind).
+ 4. BotFather asks for a username: it must be unique and end in "bot" (for example
+    jane_mailmind_bot). If it is taken, BotFather says so; just try another one.
+ 5. BotFather replies "Done! ..." with a line "Use this token to access the HTTP API:"
+    followed by a token like 123456789:ABCdef... Copy that token (tap it to copy).
+    Treat it like a password: anyone who has it controls the bot.
+"""
+
+MESSAGE_FIX = (
+    "open your bot in Telegram (the link BotFather gave you), press Start or send any "
+    "message, then rerun mailmind init"
+)
+
+
+@dataclass
+class TelegramLink:
+    token: str
+    chat_id: int | None  # None: several chats were seen and none could be chosen
+    username: str = ""
+
+
+def _pick_chat(ctx: Context, chats: dict[int, str]) -> int | None:
+    ids = list(chats)
+    if len(ids) == 1:
+        return ids[0]
+    if not ctx.io.isatty():
+        return None
+    for n, cid in enumerate(ids, 1):
+        ctx.say(f"  {n}) {cid}  {chats[cid]}".rstrip())
+    answer = ctx.ask(f"Which chat should mailmind use? [1-{len(ids)}]: ")
+    if answer.isdigit() and 1 <= int(answer) <= len(ids):
+        return ids[int(answer) - 1]
+    return None
+
+
+def find_telegram_chat(ctx: Context, settings: Settings, wait: int) -> TelegramLink | Outcome:
+    """Get the bot token (env/env file, else asked hidden), check it with getMe, wait for a
+    message to the bot and return the token with the chat it came from. Saves nothing."""
+    token = settings.secrets.telegram_token
+    if not token:
+        try:
+            token = ctx.io.getpass("Telegram bot token (input hidden): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            ctx.say("")
+            token = ""
+        if not token:
+            return failed(
+                "no bot token given",
+                "get a token from BotFather in Telegram (/newbot, or /token for an existing "
+                "bot), then rerun",
+            )
+    client = ctx.telegram_client(token)
+    try:
+        bot = client.get_me()
+    except TelegramError as exc:
+        return failed(
+            f"the bot token was not accepted ({exc})",
+            "copy the whole token from BotFather again (digits, a colon, then letters), with "
+            "no spaces, or ask BotFather for /token; then rerun",
+        )
+    username = bot.get("username") or ""
+    if username:
+        ctx.say(f"Bot: @{username}")
+    ctx.say(
+        f"Now open your bot in Telegram{f' (t.me/{username})' if username else ''}, press "
+        f"Start and send it any message, e.g. hello. Waiting up to {wait}s (Ctrl-C to stop)..."
+    )
+    deadline = ctx.clock() + wait
+    seen: dict[int, str] = {}
+    offset = None
+    try:
+        while ctx.clock() < deadline:
+            for upd in client.get_updates(offset, timeout=min(10, wait)):
+                offset = upd.get("update_id", 0) + 1
+                chat = (upd.get("message") or {}).get("chat") or {}
+                if chat.get("id") is not None and chat["id"] not in seen:
+                    who = chat.get("title") or chat.get("username") or chat.get("first_name") or ""
+                    seen[chat["id"]] = f"({chat.get('type', '?')} {who})".replace(" )", ")")
+                    ctx.say(f"chat id: {chat['id']}  {seen[chat['id']]}".rstrip())
+    except KeyboardInterrupt:
+        pass
+    except TelegramError as exc:
+        return failed(f"could not read messages from Telegram: {exc}", "check your network, rerun")
+    if not seen:
+        return failed(
+            f"no message reached the bot within {wait}s",
+            MESSAGE_FIX + " (a bot only sees messages sent to it after it exists)",
+        )
+    return TelegramLink(token, _pick_chat(ctx, seen), username)
+
+
+def save_telegram(settings: Settings, link: TelegramLink) -> None:
+    update_env_file(
+        settings.env_file,
+        {"MAILMIND_TELEGRAM_TOKEN": link.token, "MAILMIND_TELEGRAM_CHAT_ID": str(link.chat_id)},
+    )
+
+
+class TelegramStep:
+    name = "Telegram bot"
+    interactive = True
+
+    def is_done(self, ctx: Context) -> bool:
+        try:
+            sec = ctx.settings().secrets
+            if not sec.telegram_token or not sec.telegram_chat_id:
+                return False
+            bot = ctx.telegram_client(sec.telegram_token).get_me()
+        except (ValueError, TelegramError, OSError):
+            return False
+        ctx.say(f"Telegram bot @{bot.get('username', '?')}, chat {sec.telegram_chat_id}")
+        return True
+
+    def run(self, ctx: Context) -> Outcome:
+        settings = ctx.settings()
+        if not settings.secrets.telegram_token:
+            ctx.say(BOTFATHER_WALKTHROUGH)
+        link = find_telegram_chat(ctx, settings, ctx.telegram_wait)
+        if isinstance(link, Outcome):
+            return link
+        if link.chat_id is None:
+            return failed(
+                "several chats wrote to the bot and none was chosen",
+                "rerun mailmind init and answer with the number of the chat to use",
+            )
+        ctx.say("Sending a test message to that chat...")
+        try:
+            ctx.telegram_client(link.token).send_message(
+                link.chat_id, "mailmind test message: Telegram is set up."
+            )
+        except TelegramError as exc:
+            return failed(
+                f"could not send the test message: {exc}",
+                "make sure you pressed Start in the chat with your bot (and, in a group, that "
+                "the bot is a member), then rerun mailmind init",
+            )
+        answer = ctx.ask("Did the message 'mailmind test message' arrive in Telegram? [Y/n] ")
+        if answer.lower() not in ("", "y", "yes"):
+            return failed(
+                "the test message did not arrive",
+                "check you are looking at the right bot and chat, that the chat is not muted "
+                "or blocked, then rerun mailmind init",
+            )
+        try:
+            save_telegram(settings, link)
+        except OSError as exc:
+            return failed(
+                f"could not save to {settings.env_file}: {exc}",
+                f"add MAILMIND_TELEGRAM_CHAT_ID={link.chat_id} and your token as "
+                f"MAILMIND_TELEGRAM_TOKEN to {settings.env_file} (mode 0600) yourself",
+            )
+        return ok(f"Telegram works; saved token and chat id to {settings.env_file} (mode 0600).")
+
+
 # --- runner ----------------------------------------------------------------------------------
 
 
 def default_steps() -> list[Step]:
-    return [ConfigStep(), ClaudeStep(), GmailStep()]
+    return [ConfigStep(), ClaudeStep(), GmailStep(), TelegramStep()]
 
 
 def run_wizard(ctx: Context, steps: Sequence[Step] | None = None) -> int:
