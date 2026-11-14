@@ -66,6 +66,9 @@ EXAMPLE_CONFIG = """\
 # min_priority = 4              # alert on threads with priority >= this (or from a VIP)
 # quiet_hours = "22:00-07:00"   # hold alerts for the digest during this local-time window
 
+[chat]
+# thread_idle_hours = 24   # a chat thread idle longer expires; replying to it starts a new one
+
 [mcp]
 # Extra capabilities for `mailmind mcp` (the read-only base is always on). `--allow` replaces this.
 # "state": mark_done, snooze, set_sender_rule (mailmind's local state only)
@@ -102,6 +105,7 @@ class Settings:
     llm_backend: str = "auto"
     claude_path: str | None = None
     mcp_allow: tuple[str, ...] = ()
+    chat_thread_idle_hours: float = 24
     env_file: Path = field(default_factory=lambda: DEFAULT_CONFIG_PATH.expanduser().parent / "env")
 
     @property
@@ -218,6 +222,7 @@ def load_settings(
     notify = data.get("notify", {})
     llm = data.get("llm", {})
     mcp = data.get("mcp", {})
+    chat = data.get("chat", {})
     env_file = env_file_path(cfg_path)
     file_env = read_env_file(env_file)  # fallback only: real environment variables win
 
@@ -242,6 +247,9 @@ def load_settings(
         from .llm import parse_claude_command
 
         parse_claude_command(claude_path)  # fail early on an unusable command
+    idle_hours = float(chat.get("thread_idle_hours", defaults.chat_thread_idle_hours))
+    if idle_hours <= 0:
+        raise ValueError(f"invalid [chat] thread_idle_hours {idle_hours!r}, expected > 0")
     creds_raw = sync.get("credentials_path")
     return Settings(
         data_dir=Path(data.get("data_dir", defaults.data_dir)).expanduser(),
@@ -260,5 +268,6 @@ def load_settings(
         llm_backend=backend,
         claude_path=claude_path,
         mcp_allow=parse_mcp_allow(mcp.get("allow", ())),
+        chat_thread_idle_hours=idle_hours,
         env_file=env_file,
     )

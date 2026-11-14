@@ -1,7 +1,8 @@
 import json
+from datetime import timedelta
 
 from conftest import NOW, add_thread
-from mailmind.bot import Bot
+from mailmind.bot import PRUNE_GRACE_SECONDS, Bot
 from mailmind.config import Settings
 from mailmind.llm import ChatTurn, LLMError, ToolCall
 
@@ -22,8 +23,29 @@ def upd(text, chat=555, uid=1):
     return {"update_id": uid, "message": {"chat": {"id": chat}, "text": text}}
 
 
-def make_bot(conn, sender, llm=None, sync=lambda: "synced"):
-    return Bot(Settings(), conn, sender, CHAT, llm, sync, clock=lambda: NOW)
+def msg(text, mid, reply_to=None, topic=None):
+    m = {"chat": {"id": 555}, "text": text, "message_id": mid}
+    if reply_to is not None:
+        m["reply_to_message"] = {"message_id": reply_to}
+    if topic is not None:
+        m["message_thread_id"], m["is_topic_message"] = topic, True
+    return {"update_id": mid, "message": m}
+
+
+def make_bot(conn, sender, llm=None, sync=lambda: "synced", clock=lambda: NOW, settings=None):
+    return Bot(settings or Settings(), conn, sender, CHAT, llm, sync, clock=clock)
+
+
+def history(conn, thread_id=None):
+    sql = "SELECT history_json FROM chat_threads"
+    row = conn.execute(
+        sql + (" WHERE id = ?" if thread_id else ""), (thread_id,) if thread_id else ()
+    )
+    return json.loads(row.fetchone()[0])
+
+
+def contents(call):
+    return [m["content"] for m in call["messages"]]
 
 
 def test_unauthorized_chat_is_ignored_entirely(conn, sender):
@@ -58,12 +80,13 @@ def test_command_routing(conn, sender):
     assert bot.llm.calls == []  # commands never reach the assistant
 
 
-def test_free_text_goes_to_assistant_with_history_and_escaping(conn, sender):
+def test_free_text_goes_to_assistant_with_thread_history_and_escaping(conn, sender):
     llm = FakeLLM(ChatTurn(text="a <b> & c"), ChatTurn(text="second"))
     bot = make_bot(conn, sender, llm)
-    bot.handle_text("first question")
+    bot.handle_update(msg("first question", 1))
     assert sender.sent[-1][1] == "a &lt;b&gt; &amp; c"
-    bot.handle_text("follow-up")
+    assert sender.kwargs[-1] == {"reply_to_message_id": 1}  # answers reply to the question
+    bot.handle_update(msg("follow-up", 2, reply_to=sender.ids[-1]))
     msgs = llm.calls[1]["messages"]
     assert [m["content"] for m in msgs] == ["first question", "a <b> & c", "follow-up"]
 
@@ -71,8 +94,10 @@ def test_free_text_goes_to_assistant_with_history_and_escaping(conn, sender):
 def test_history_is_bounded(conn, sender):
     bot = make_bot(conn, sender, FakeLLM(ChatTurn(text="ok")))
     for i in range(20):
-        bot.handle_text(f"q{i}")
-    assert len(bot.history) <= 10
+        reply_to = sender.ids[-1] if sender.ids else None
+        bot.handle_update(msg(f"q{i}", i + 1, reply_to=reply_to))
+    assert len(history(conn)) <= 10
+    assert conn.execute("SELECT COUNT(*) FROM chat_threads").fetchone()[0] == 1
 
 
 def test_assistant_failure_is_reported_not_raised(conn, sender):
@@ -121,3 +146,100 @@ def test_process_updates_returns_offset_and_survives_errors(conn, sender):
     assert bot.process_updates([upd("boom", uid=10), upd("/help", uid=11)]) == 12
     assert any("/digest" in t for _, t in sender.sent)  # second update still handled
     assert bot.process_updates([]) is None
+
+
+def test_reply_chain_continues_only_that_threads_history(conn, sender):
+    llm = FakeLLM(ChatTurn(text="ok"))
+    bot = make_bot(conn, sender, llm)
+    bot.handle_update(msg("about invoices", 1))
+    invoice_answer = sender.ids[-1]
+    bot.handle_update(msg("about the contract", 2))  # not a reply: a new thread
+    bot.handle_update(msg("and the due date?", 3, reply_to=invoice_answer))  # reply to the bot
+    assert contents(llm.calls[1]) == ["about the contract"]
+    assert contents(llm.calls[2]) == ["about invoices", "ok", "and the due date?"]
+    bot.handle_update(msg("one more", 4, reply_to=1))  # reply to the owner's own message
+    assert contents(llm.calls[3])[-3:] == ["and the due date?", "ok", "one more"]
+    assert "about the contract" not in contents(llm.calls[3])
+    assert conn.execute("SELECT COUNT(*) FROM chat_threads").fetchone()[0] == 2
+
+
+def test_new_thread_owns_the_owner_message_and_the_bot_answer(conn, sender):
+    bot = make_bot(conn, sender, FakeLLM(ChatTurn(text="ok")))
+    bot.handle_update(msg("hello", 7, reply_to=99))  # a reply to an unknown (old) message
+    rows = dict(conn.execute("SELECT message_id, thread_id FROM chat_messages").fetchall())
+    assert set(rows) == {7, sender.ids[-1]} and len(set(rows.values())) == 1
+    assert "expired" not in sender.sent[-1][1]
+
+
+def test_forum_topic_is_one_thread_and_answers_go_to_the_topic(conn, sender):
+    llm = FakeLLM(ChatTurn(text="ok"))
+    bot = make_bot(conn, sender, llm)
+    bot.handle_update(msg("topic start", 1, topic=42))
+    assert sender.kwargs[-1] == {"reply_to_message_id": 1, "message_thread_id": 42}
+    bot.handle_update(msg("elsewhere", 2, topic=43))
+    # Telegram marks topic messages as replies to the topic's first message: unknown ids
+    # fall through to the topic binding.
+    bot.handle_update(msg("same topic", 3, reply_to=500, topic=42))
+    assert contents(llm.calls[1]) == ["elsewhere"]
+    assert contents(llm.calls[2]) == ["topic start", "ok", "same topic"]
+    bot.handle_update(msg("/help", 4, topic=42))  # commands work anywhere, in the topic
+    assert sender.kwargs[-1] == {"message_thread_id": 42} and len(llm.calls) == 3
+
+
+def test_threads_survive_a_new_bot_instance(tmp_path, sender):
+    from mailmind import db
+
+    path = tmp_path / "persist.db"
+    c1 = db.connect(path)
+    make_bot(c1, sender, FakeLLM(ChatTurn(text="first answer"))).handle_update(msg("q1", 1))
+    c1.close()
+    c2 = db.connect(path)  # as after a restart of `mailmind run`
+    llm = FakeLLM(ChatTurn(text="ok"))
+    make_bot(c2, sender, llm).handle_update(msg("q2", 2, reply_to=sender.ids[-1]))
+    assert contents(llm.calls[0]) == ["q1", "first answer", "q2"]
+    c2.close()
+
+
+def test_expired_thread_starts_fresh_and_says_so(conn, sender):
+    now = [NOW]
+    llm = FakeLLM(ChatTurn(text="ok"))
+    settings = Settings(chat_thread_idle_hours=2)
+    bot = make_bot(conn, sender, llm, clock=lambda: now[0], settings=settings)
+    bot.handle_update(msg("old question", 1))
+    answer = sender.ids[-1]
+    now[0] = NOW + timedelta(hours=1)
+    bot.handle_update(msg("still fresh", 2, reply_to=answer))
+    assert contents(llm.calls[1])[0] == "old question"
+    now[0] = NOW + timedelta(hours=3, minutes=1)  # idle > 2h since the last activity
+    bot.handle_update(msg("too late", 3, reply_to=sender.ids[-1]))
+    assert contents(llm.calls[2]) == ["too late"]
+    assert sender.sent[-1][1].startswith("<i>That thread expired; starting fresh.</i>")
+    assert conn.execute("SELECT COUNT(*) FROM chat_threads").fetchone()[0] == 2
+    # the new thread continues normally, without the note
+    bot.handle_update(msg("next", 4, reply_to=sender.ids[-1]))
+    assert contents(llm.calls[3])[0] == "too late" and "expired" not in sender.sent[-1][1]
+
+
+def test_expired_topic_thread_is_replaced(conn, sender):
+    now = [NOW]
+    llm = FakeLLM(ChatTurn(text="ok"))
+    bot = make_bot(conn, sender, llm, clock=lambda: now[0])
+    bot.handle_update(msg("in topic", 1, topic=5))
+    now[0] = NOW + timedelta(hours=25)
+    bot.handle_update(msg("back again", 2, topic=5))
+    assert contents(llm.calls[1]) == ["back again"] and "expired" in sender.sent[-1][1]
+    bot.handle_update(msg("more", 3, topic=5))
+    assert contents(llm.calls[2])[0] == "back again"
+
+
+def test_long_expired_threads_are_pruned(conn, sender):
+    now = [NOW]
+    bot = make_bot(conn, sender, FakeLLM(ChatTurn(text="ok")), clock=lambda: now[0])
+    bot.handle_update(msg("ancient", 1))
+    now[0] = NOW + timedelta(hours=24) + timedelta(seconds=PRUNE_GRACE_SECONDS + 60)
+    bot.handle_update(msg("new", 2))
+    assert conn.execute("SELECT COUNT(*) FROM chat_threads").fetchone()[0] == 1
+    assert {r[0] for r in conn.execute("SELECT message_id FROM chat_messages")} == {
+        2,
+        sender.ids[-1],
+    }

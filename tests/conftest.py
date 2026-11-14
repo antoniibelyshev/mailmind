@@ -33,11 +33,18 @@ def add_thread(conn, tid, subject="S", priority=3, category="needs-reply", sende
 
 
 class FakeSender:
+    """Records sends; returns one fake Telegram message id per send (from 1000 up)."""
+
     def __init__(self):
         self.sent: list[tuple[str, str]] = []
+        self.kwargs: list[dict] = []
+        self.ids: list[int] = []
 
-    def send_message(self, chat_id, html_text):
+    def send_message(self, chat_id, html_text, **kwargs):
         self.sent.append((str(chat_id), html_text))
+        self.kwargs.append(kwargs)
+        self.ids.append(1000 + len(self.ids))
+        return [self.ids[-1]]
 
 
 @pytest.fixture
