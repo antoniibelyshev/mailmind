@@ -97,6 +97,9 @@ class RestGmailClient:
     def profile_history_id(self) -> str:
         return str(self._json("profile")["historyId"])
 
+    def profile_email(self) -> str:
+        return str(self._json("profile")["emailAddress"])
+
     def _pages(self, path: str, params: dict) -> Iterator[dict]:
         params = dict(params)
         while True:
