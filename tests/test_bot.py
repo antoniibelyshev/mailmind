@@ -270,3 +270,19 @@ def test_plain_chat_has_no_mail_thread_context(conn, sender):
     llm = FakeLLM(ChatTurn(text="ok"))
     make_bot(conn, sender, llm).handle_update(msg("hi", 1))
     assert "This conversation is about" not in llm.calls[0]["system"]
+
+
+def test_reply_to_an_expired_alert_keeps_the_mail_context(conn, sender):
+    from mailmind import notify
+
+    add_thread(conn, "t1", subject="Invoice", priority=5)
+    notify.send_alerts(conn, Settings(), sender, CHAT, NOW)
+    llm = FakeLLM(ChatTurn(text="ok"))
+    now = [NOW + timedelta(hours=30)]  # past the default idle window
+    bot = make_bot(conn, sender, llm, clock=lambda: now[0])
+    bot.handle_update(msg("mark it done", 50, reply_to=sender.ids[0]))
+    assert "mail thread t1" in llm.calls[0]["system"]
+    assert "expired" in sender.sent[-1][1]
+    # the replacement thread keeps the context on later replies
+    bot.handle_update(msg("thanks", 51, reply_to=sender.ids[-1]))
+    assert "mail thread t1" in llm.calls[-1]["system"]
