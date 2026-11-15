@@ -286,3 +286,59 @@ def test_reply_to_an_expired_alert_keeps_the_mail_context(conn, sender):
     # the replacement thread keeps the context on later replies
     bot.handle_update(msg("thanks", 51, reply_to=sender.ids[-1]))
     assert "mail thread t1" in llm.calls[-1]["system"]
+
+
+def test_reply_to_an_expired_digest_keeps_the_mail_context(conn, sender):
+    from mailmind import notify
+
+    add_thread(conn, "t1", subject="Invoice", priority=5)
+    notify.send_digest(conn, Settings(), sender, CHAT, NOW)
+    llm = FakeLLM(ChatTurn(text="ok"))
+    now = [NOW + timedelta(hours=30)]
+    bot = make_bot(conn, sender, llm, clock=lambda: now[0])
+    bot.handle_update(msg("what about the first one?", 50, reply_to=sender.ids[1]))
+    assert "t1" in llm.calls[0]["system"] and "This conversation is about" in llm.calls[0]["system"]
+    assert "expired" in sender.sent[-1][1]
+
+
+def test_pruned_alert_thread_reply_starts_fresh_without_context(conn, sender):
+    from mailmind import notify
+
+    add_thread(conn, "t1", subject="Invoice", priority=5)
+    notify.send_alerts(conn, Settings(), sender, CHAT, NOW)
+    alert_id = sender.ids[0]
+    llm = FakeLLM(ChatTurn(text="ok"))
+    now = [NOW]
+    bot = make_bot(conn, sender, llm, clock=lambda: now[0])
+    bot.handle_update(msg("hello", 1))  # an unrelated chat thread, active at NOW
+    now[0] = NOW + timedelta(hours=24) + timedelta(seconds=PRUNE_GRACE_SECONDS + 60)
+    bot.handle_update(msg("new", 2))  # creating a thread prunes the long-expired alert thread
+    assert (
+        conn.execute("SELECT 1 FROM chat_messages WHERE message_id = ?", (alert_id,)).fetchone()
+        is None
+    )
+    bot.handle_update(msg("mark it done", 3, reply_to=alert_id))
+    assert "This conversation is about" not in llm.calls[-1]["system"]
+    assert "expired" not in sender.sent[-1][1]
+
+
+def test_forum_topic_expiry_then_prune_after_grace(conn, sender):
+    now = [NOW]
+    llm = FakeLLM(ChatTurn(text="ok"))
+    bot = make_bot(conn, sender, llm, clock=lambda: now[0])
+    bot.handle_update(msg("in topic", 1, topic=5))
+    now[0] = NOW + timedelta(hours=25)  # expired, inside the grace period: noted
+    bot.handle_update(msg("second", 2, topic=5))
+    assert "expired" in sender.sent[-1][1]
+    now[0] = (
+        NOW
+        + timedelta(hours=25)
+        + timedelta(hours=24)
+        + timedelta(seconds=PRUNE_GRACE_SECONDS + 60)
+    )
+    bot.handle_update(
+        msg("third", 3, topic=5)
+    )  # late reply still gets the note; the new thread prunes old ones
+    assert "expired" in sender.sent[-1][1]
+    assert contents(llm.calls[-1]) == ["third"]
+    assert conn.execute("SELECT COUNT(*) FROM chat_threads").fetchone()[0] == 1
