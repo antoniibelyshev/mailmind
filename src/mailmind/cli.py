@@ -296,7 +296,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", help="path to config.toml (env: MAILMIND_CONFIG)")
     sub = parser.add_subparsers(dest="command", required=True)
     p_init = sub.add_parser(
-        "init", help="guided setup: config, database, Claude and Gmail (safe to rerun)"
+        "init",
+        help="guided setup: config, database, Claude, Gmail, Telegram and background service"
+        " (safe to rerun)",
     )
     p_init.set_defaults(func=cmd_init)
     p_auth = sub.add_parser("auth", help="authorize read-only Gmail access (opens a browser)")
