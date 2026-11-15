@@ -133,6 +133,20 @@ def _toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)  # a JSON string is a valid TOML basic string
 
 
+_KEY = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*=")
+
+
+def _value_end(lines: list[str], i: int) -> int:
+    """Index of the last line of the (possibly multi-line) value starting on line i."""
+    for j in range(i, len(lines)):
+        try:
+            tomllib.loads("\n".join(lines[i : j + 1]))
+        except tomllib.TOMLDecodeError:
+            continue
+        return j
+    return i
+
+
 def set_toml_keys(text: str, section: str, values: Mapping[str, str]) -> str:
     """Set string keys in one [section] of TOML text, keeping every other line and comment.
 
@@ -158,15 +172,19 @@ def set_toml_keys(text: str, section: str, values: Mapping[str, str]) -> str:
         lines.append(f"[{section}]")
         lines.extend(f"{k} = {_toml_string(v)}" for k, v in remaining.items())
     else:
-        end = next(
-            (i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")),
-            len(lines),
-        )
-        for i in range(start + 1, end):
-            m = re.match(r"^\s*([A-Za-z0-9_-]+)\s*=", lines[i])
+        i = start + 1
+        end = len(lines)
+        while i < len(lines):
+            if lines[i].lstrip().startswith("["):
+                end = i
+                break
+            m = _KEY.match(lines[i])
+            stop = _value_end(lines, i) if m else i
             if m and m.group(1) in remaining:
                 key = m.group(1)
-                lines[i] = f"{key} = {_toml_string(remaining.pop(key))}"
+                lines[i : stop + 1] = [f"{key} = {_toml_string(remaining.pop(key))}"]
+                stop = i
+            i = stop + 1
         last = start
         for i in range(start + 1, end):
             if lines[i].strip():
@@ -177,7 +195,10 @@ def set_toml_keys(text: str, section: str, values: Mapping[str, str]) -> str:
     try:
         tomllib.loads(out)
     except tomllib.TOMLDecodeError as exc:
-        raise ValueError(f"could not update [{section}] in the config: {exc}") from None
+        raise ValueError(
+            f"could not update [{section}] in the config (inline tables and dotted keys "
+            f"are not supported; edit it by hand): {exc}"
+        ) from None
     return out
 
 

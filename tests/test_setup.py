@@ -757,3 +757,22 @@ def test_walkthrough_doc_quotes_the_wizard_text():
         "Install and start it now? [Y/n] ",
     ):
         assert prompt in doc
+
+
+def test_set_toml_keys_replaces_multiline_values():
+    text = (
+        'data_dir = "/d"\n[llm]\nbackend = """multi\n[not a header]\nline"""\n'
+        "x = [\n  1,\n]\n[other]\na = 1\n"
+    )
+    out = setup.set_toml_keys(text, "llm", {"backend": "api"})
+    assert tomllib.loads(out) == {
+        "data_dir": "/d",
+        "llm": {"backend": "api", "x": [1]},
+        "other": {"a": 1},
+    }
+
+
+def test_set_toml_keys_inline_table_fails_clearly():
+    text = 'llm = {backend = "x"}\n'
+    with pytest.raises(ValueError, match="inline tables and dotted keys"):
+        setup.set_toml_keys(text, "llm", {"backend": "api"})
