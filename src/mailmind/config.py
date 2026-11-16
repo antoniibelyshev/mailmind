@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, time
 from pathlib import Path
 
+from .links import DEFAULT_SHARED_DOMAINS
+
 CONFIG_ENV = "MAILMIND_CONFIG"
 DEFAULT_CONFIG_PATH = Path("~/.config/mailmind/config.toml")
 DEFAULT_DATA_DIR = Path("~/.local/share/mailmind")
@@ -71,9 +73,16 @@ EXAMPLE_CONFIG = """\
 [chat]
 # thread_idle_hours = 24   # a chat thread idle longer expires; replying to it starts a new one
 
+[links]
+# Follow-ups in a new Gmail thread: threads sharing a sender identity (domain, address, display
+# name, Reply-To) within the window are each checked by Claude and merged when related.
+# window_days = 90       # only link threads whose latest mail is this close in time
+# max_candidates = 5     # candidate threads checked per triaged thread (0 turns linking off)
+# shared_domains = ["mycorp-mail.com"]  # added to the built-in free-mail/ATS/bulk-mail list
+
 [mcp]
 # Extra capabilities for `mailmind mcp` (the read-only base is always on). `--allow` replaces this.
-# "state": mark_done, snooze, set_sender_rule (mailmind's local state only)
+# "state": mark_done, snooze, set_sender_rule, unlink_thread (mailmind's local state only)
 # "gmail": search_gmail (read-only live Gmail fetch; needs `mailmind auth`)
 # allow = ["state"]
 """
@@ -110,6 +119,9 @@ class Settings:
     claude_path: str | None = None
     mcp_allow: tuple[str, ...] = ()
     chat_thread_idle_hours: float = 24
+    link_window_days: int = 90
+    link_max_candidates: int = 5
+    link_shared_domains: tuple[str, ...] = DEFAULT_SHARED_DOMAINS
     env_file: Path = field(default_factory=lambda: DEFAULT_CONFIG_PATH.expanduser().parent / "env")
 
     @property
@@ -227,6 +239,7 @@ def load_settings(
     llm = data.get("llm", {})
     mcp = data.get("mcp", {})
     chat = data.get("chat", {})
+    links = data.get("links", {})
     env_file = env_file_path(cfg_path)
     file_env = read_env_file(env_file)  # fallback only: real environment variables win
 
@@ -260,6 +273,15 @@ def load_settings(
         raise ValueError(f"invalid [notify] max_alerts_per_run {max_alerts!r}, expected >= 1")
     if max_items < 1:
         raise ValueError(f"invalid [digest] max_items {max_items!r}, expected >= 1")
+    window_days = int(links.get("window_days", defaults.link_window_days))
+    max_candidates = int(links.get("max_candidates", defaults.link_max_candidates))
+    if window_days < 1:
+        raise ValueError(f"invalid [links] window_days {window_days!r}, expected >= 1")
+    if max_candidates < 0:
+        raise ValueError(f"invalid [links] max_candidates {max_candidates!r}, expected >= 0")
+    extra_shared = links.get("shared_domains", ())
+    if isinstance(extra_shared, str):
+        extra_shared = [extra_shared]
     creds_raw = sync.get("credentials_path")
     return Settings(
         data_dir=Path(data.get("data_dir", defaults.data_dir)).expanduser(),
@@ -281,5 +303,9 @@ def load_settings(
         claude_path=claude_path,
         mcp_allow=parse_mcp_allow(mcp.get("allow", ())),
         chat_thread_idle_hours=idle_hours,
+        link_window_days=window_days,
+        link_max_candidates=max_candidates,
+        link_shared_domains=DEFAULT_SHARED_DOMAINS
+        + tuple(str(d).strip().lower().lstrip("@") for d in extra_shared if str(d).strip()),
         env_file=env_file,
     )

@@ -13,7 +13,7 @@ import sys
 from collections.abc import Sequence
 from datetime import datetime
 
-from . import __version__, assistant, db, gmail, notify, runner, triage
+from . import __version__, assistant, db, gmail, links, notify, runner, triage
 from .bot import Bot
 from .config import (
     Settings,
@@ -122,7 +122,10 @@ def cmd_ask(args: argparse.Namespace, llm: LLM | None = None) -> int:
 def cmd_list(args: argparse.Namespace) -> int:
     settings = load_settings(args.config)
     conn = db.connect(settings.db_path)
-    sql = "SELECT * FROM threads WHERE triaged_at IS NOT NULL AND category IS NOT NULL"
+    sql = (
+        "SELECT * FROM threads WHERE triaged_at IS NOT NULL AND category IS NOT NULL "
+        "AND canonical_id IS NULL"  # threads merged into a linked item show as that item
+    )
     params: list[str] = []
     if args.category:
         sql += " AND category = ?"
@@ -134,6 +137,22 @@ def cmd_list(args: argparse.Namespace) -> int:
         if r["action"]:
             print(f"    action: {r['action']}")
     conn.close()
+    return 0
+
+
+def cmd_unlink(args: argparse.Namespace) -> int:
+    settings = load_settings(args.config)
+    conn = db.connect(settings.db_path)
+    try:
+        result = links.unlink(conn, args.thread_id, args.other_id)
+    finally:
+        conn.close()
+    if "error" in result:
+        print(f"error: {result['error']}", file=sys.stderr)
+        return 1
+    for item in result["items"]:
+        print("item: " + ", ".join(item))
+    print("Unlinked; affected items are re-triaged on the next run.")
     return 0
 
 
@@ -320,6 +339,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_list = sub.add_parser("list", help="print triaged threads")
     p_list.add_argument("--category", choices=triage.CATEGORIES)
     p_list.set_defaults(func=cmd_list)
+    p_unlink = sub.add_parser(
+        "unlink", help="undo a wrong merge of linked follow-up threads (never re-linked)"
+    )
+    p_unlink.add_argument("thread_id", help="thread to detach from its linked item")
+    p_unlink.add_argument("other_id", nargs="?", help="only split it from this thread")
+    p_unlink.set_defaults(func=cmd_unlink)
     p_digest = sub.add_parser("digest", help="print the daily digest (or send it to Telegram)")
     p_digest.add_argument("--send", action="store_true", help="send it to the Telegram chat")
     p_digest.set_defaults(func=cmd_digest)

@@ -37,6 +37,7 @@ Commands (global options: `--config PATH`, `--version`):
 - `sync [--backfill DAYS]`: sync Gmail into the local database.
 - `triage [--limit N]`: classify untriaged threads with Claude.
 - `list [--category CAT]`: print triaged threads.
+- `unlink THREAD [OTHER]`: undo a wrong merge of linked follow-up threads (see below).
 - `ask "question"`: ask a question about your stored mail.
 - `digest [--send]`: print the daily digest, or send it to Telegram.
 - `tick`: one-shot sync, triage, alerts and digest, for cron.
@@ -241,6 +242,36 @@ in the plist: mailmind reads them from `~/.config/mailmind/env`.
 </dict></plist>
 ```
 
+## Follow-ups in new threads (linked items)
+
+Companies often answer in a new Gmail thread (an interview invitation after an application
+receipt). mailmind links such threads into one tracked item, but never by sender alone:
+
+1. Labels: every stored message gets a few sender-identity labels (code only, no Claude): the
+   sender address, its registrable domain (`mail.acme.com` -> `acme.com`), a normalised display
+   name (`Acme Recruiting` -> `acme`) and the same for Reply-To. Free-mail, ATS and bulk-mail
+   domains (gmail.com, greenhouse.io, lever.co, myworkday*, sendgrid.net, ...; extend with
+   `[links] shared_domains`) give no domain label, and their generic addresses (`no-reply@...`)
+   no address label; the display name and Reply-To still identify the company. Your own sent
+   mail gets no labels.
+2. Candidates: when a thread is triaged, other threads sharing a label whose latest mail is
+   within `[links] window_days` (90) are ranked (address > domain > name) and capped at
+   `[links] max_candidates` (5; 0 turns linking off). Threads triaged as noise are skipped.
+3. Verdicts: Claude judges each candidate pair in its own small call (related, confidence,
+   reason); only "related" with confidence >= 0.6 links. Verdicts are stored per pair: a related
+   pair stays linked, an unrelated pair is re-checked only when one of the threads gets new mail.
+   If a check fails (e.g. Claude unavailable) the threads stay separate and the check is retried
+   on a later triage pass; triage itself goes on.
+4. The item: linked threads are triaged together (all messages, the previous state), and the
+   newest thread stands for the item in alerts, the digest, `list`, the assistant and MCP
+   (`linked_threads` lists the others). Done/snooze apply to all of them. Gmail thread ids are
+   not changed. A new follow-up thread alerts once, like any new thread.
+5. Undo: `mailmind unlink THREAD [OTHER]` (or ask the assistant; MCP `unlink_thread` with the
+   `state` capability) splits a wrong link; an unlinked pair is never linked again automatically.
+
+After upgrading, stored messages are labelled by the migration; threads of the last
+`window_days` are checked lazily, a batch per triage pass.
+
 ## Assistant and older mail
 
 The assistant (`mailmind ask`, or free text in the Telegram chat) answers from the local database.
@@ -263,7 +294,7 @@ assistant:
 | Capability | Tools | Notes |
 | --- | --- | --- |
 | base (always) | `search_threads`, `get_thread`, `list_open_items`, `stats` | local database only |
-| `state` | + `mark_done`, `snooze`, `set_sender_rule` | mailmind's local state only |
+| `state` | + `mark_done`, `snooze`, `set_sender_rule`, `unlink_thread` | mailmind's local state only |
 | `gmail` | + `search_gmail` | read-only fetch of older mail into the local DB; needs a prior `mailmind auth`, otherwise the server refuses to start |
 
 Never exposed: `sync_now`, `send_digest`, triage, or anything that calls Claude or Telegram.

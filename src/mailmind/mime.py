@@ -105,6 +105,7 @@ def parse_message(msg: dict) -> dict:
         "from_addr": decode_header_value(headers.get("from")),
         "to_addrs": decode_header_value(headers.get("to")),
         "cc_addrs": decode_header_value(headers.get("cc")),
+        "reply_to": decode_header_value(headers.get("reply-to")),
         "date": headers.get("date", ""),
         "subject": decode_header_value(headers.get("subject")),
         "snippet": msg.get("snippet", ""),

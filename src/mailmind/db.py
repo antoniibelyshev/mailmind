@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 MIGRATIONS: list[str] = [
@@ -89,7 +90,44 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX idx_chat_messages_thread ON chat_messages(thread_id);
     """,
+    """
+    ALTER TABLE messages ADD COLUMN reply_to TEXT;
+    ALTER TABLE threads ADD COLUMN canonical_id TEXT;
+    ALTER TABLE threads ADD COLUMN links_checked_at INTEGER;
+    CREATE INDEX idx_threads_canonical ON threads(canonical_id);
+    CREATE TABLE message_labels (
+        message_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY (message_id, kind, value)
+    );
+    CREATE INDEX idx_message_labels_kind_value ON message_labels(kind, value);
+    CREATE INDEX idx_message_labels_thread ON message_labels(thread_id);
+    CREATE TABLE thread_links (
+        thread_id TEXT NOT NULL,
+        linked_thread_id TEXT NOT NULL,
+        verdict TEXT NOT NULL CHECK (verdict IN ('related', 'unrelated', 'unlinked')),
+        confidence REAL,
+        reason TEXT,
+        sig TEXT,
+        assessed_at INTEGER NOT NULL,
+        PRIMARY KEY (thread_id, linked_thread_id),
+        CHECK (thread_id < linked_thread_id)
+    );
+    CREATE INDEX idx_thread_links_linked ON thread_links(linked_thread_id);
+    """,
 ]
+
+
+def _backfill_message_labels(conn: sqlite3.Connection) -> None:
+    from .links import backfill_labels  # lazy: links imports llm
+
+    backfill_labels(conn)
+
+
+# Python steps run right after the SQL of the same migration version, in its transaction.
+POST_MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {6: _backfill_message_labels}
 
 
 def schema_version(conn: sqlite3.Connection) -> int:
@@ -106,6 +144,8 @@ def migrate(conn: sqlite3.Connection) -> int:
             continue
         with conn:
             conn.executescript("BEGIN;" + script)
+            if version in POST_MIGRATIONS:
+                POST_MIGRATIONS[version](conn)
             conn.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))
     return schema_version(conn)
 
