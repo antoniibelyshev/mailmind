@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass
 
 from .gmail import GmailClient, HistoryExpired
+from .links import store_labels
 from .mime import parse_message
 
 HISTORY_KEY = "history_id"
@@ -24,6 +25,7 @@ COLUMNS = (
     "body_text",
     "label_ids",
     "internal_date",
+    "reply_to",
 )
 
 
@@ -61,7 +63,7 @@ def upsert_message(conn: sqlite3.Connection, rec: dict) -> bool:
     updates = ", ".join(f"{c} = excluded.{c}" for c in COLUMNS if c != "id")
     conn.execute(
         f"INSERT INTO messages ({cols}) VALUES ({marks}) ON CONFLICT(id) DO UPDATE SET {updates}",
-        [rec[c] for c in COLUMNS],
+        [rec.get(c) for c in COLUMNS],
     )
     latest = conn.execute(
         "SELECT subject, internal_date FROM messages WHERE thread_id = ? "
@@ -71,6 +73,14 @@ def upsert_message(conn: sqlite3.Connection, rec: dict) -> bool:
     conn.execute(
         "UPDATE threads SET subject = ?, last_message_at = ? WHERE id = ?",
         (latest["subject"], latest["internal_date"], rec["thread_id"]),
+    )
+    store_labels(
+        conn,
+        rec["id"],
+        rec["thread_id"],
+        rec.get("from_addr"),
+        rec.get("reply_to"),
+        rec.get("label_ids"),
     )
     if changed:  # let triage pick the thread up again
         conn.execute("UPDATE threads SET triaged_at = NULL WHERE id = ?", (rec["thread_id"],))
@@ -100,9 +110,16 @@ def _delete_messages(conn: sqlite3.Connection, ids: set[str]) -> int:
             if row is None:
                 continue
             conn.execute("DELETE FROM messages WHERE id = ?", (mid,))
+            conn.execute("DELETE FROM message_labels WHERE message_id = ?", (mid,))
             conn.execute(
                 "DELETE FROM threads WHERE id = ? "
                 "AND NOT EXISTS (SELECT 1 FROM messages WHERE thread_id = ?)",
+                (row["thread_id"], row["thread_id"]),
+            )
+            # a linked item whose canonical thread vanished: its members are regrouped/retriaged
+            conn.execute(
+                "UPDATE threads SET canonical_id = NULL, triaged_at = NULL WHERE canonical_id = ? "
+                "AND NOT EXISTS (SELECT 1 FROM threads WHERE id = ?)",
                 (row["thread_id"], row["thread_id"]),
             )
             count += 1

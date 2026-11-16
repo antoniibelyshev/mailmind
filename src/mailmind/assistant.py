@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from email.utils import parseaddr
 from typing import Any
 
-from . import state
+from . import links, state
 from .config import Settings
 from .gmail import GmailClient
 from .llm import LLM, LLMError
@@ -32,8 +32,9 @@ get_thread, list_open_items, stats) query a local database. Do not guess; query 
 few targeted calls rather than broad ones. Keep the answer short.
 - Requests change LOCAL state only (Gmail is read-only and never modified): mark_done \
 ("mark X as done/handled"), snooze ("snooze X until Friday": pass an ISO date computed from \
-today), set_sender_rule ("treat sender Y as VIP / as noise", or clear). Find the thread id \
-with search_threads first. If several threads match, ask which one. After each state change, \
+today), set_sender_rule ("treat sender Y as VIP / as noise", or clear), unlink_thread \
+("these are not the same matter": undo a merge of linked_threads). Find the thread id with \
+search_threads first. If several threads match, ask which one. After each state change, \
 confirm in one sentence what you changed. sync_now and send_digest (when available) run a \
 sync/triage pass and send the digest to the chat.
 - search_gmail (only when available) fetches OLDER mail from Gmail into the local database. Use it \
@@ -123,6 +124,22 @@ STATE_TOOLS: list[dict[str, Any]] = [
                 "until": {"type": "string", "description": "ISO date YYYY-MM-DD"},
             },
             "required": ["id", "until"],
+        },
+    },
+    {
+        "name": "unlink_thread",
+        "description": (
+            "Undo a wrong merge of linked threads (follow-ups merged into one item): detach a "
+            "thread from its item, or split it from one other thread. Local only; an unlinked "
+            "pair is never re-linked automatically."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "thread to detach"},
+                "other_id": {"type": "string", "description": "optional: only split from this one"},
+            },
+            "required": ["id"],
         },
     },
     {
@@ -221,7 +238,7 @@ def _brief(conn: sqlite3.Connection, r: sqlite3.Row) -> dict[str, Any]:
         "SELECT from_addr FROM messages WHERE thread_id=? ORDER BY internal_date DESC LIMIT 1",
         (r["id"],),
     ).fetchone()
-    return {
+    out = {
         "id": r["id"],
         "subject": r["subject"],
         "from": m["from_addr"] if m else None,
@@ -231,6 +248,10 @@ def _brief(conn: sqlite3.Connection, r: sqlite3.Row) -> dict[str, Any]:
         "summary": r["summary"],
         "action": r["action"],
     }
+    members = links.members_of(conn, r["id"])
+    if len(members) > 1:  # follow-ups in other email threads merged into this item
+        out["linked_threads"] = members[1:]
+    return out
 
 
 def search_threads(
@@ -244,13 +265,15 @@ def search_threads(
     match = fts_query(query or "")
     if match:
         where.append(
-            "t.id IN (SELECT m.thread_id FROM messages_fts f JOIN messages m ON m.rowid=f.rowid "
-            "WHERE messages_fts MATCH ?)"
+            "t.id IN (SELECT COALESCE(x.canonical_id, x.id) FROM threads x WHERE x.id IN "
+            "(SELECT m.thread_id FROM messages_fts f JOIN messages m ON m.rowid=f.rowid "
+            "WHERE messages_fts MATCH ?))"
         )
         params.append(match)
     if category:
         where.append("t.category = ?")
         params.append(category)
+    where.append("t.canonical_id IS NULL")  # one result per linked item
     ts = _since(since)
     if ts is not None:
         where.append(f"{_TS} >= ?")
@@ -267,13 +290,17 @@ def get_thread(conn: sqlite3.Connection, id: str) -> dict[str, Any]:
     t = conn.execute("SELECT t.* FROM threads t WHERE id = ?", (id,)).fetchone()
     if t is None:
         return {"error": f"no thread with id {id!r}"}
+    members = links.members_of(conn, id)
+    if members[0] != id:  # a thread merged into a linked item: show the whole item
+        t = conn.execute("SELECT t.* FROM threads t WHERE id = ?", (members[0],)).fetchone()
     out = _brief(conn, t)
     out["needs_reply"] = bool(t["needs_reply"])
     out["needs_action"] = bool(t["needs_action"])
     out["state"] = _clip(t["state_json"], 1500)
     rows = conn.execute(
-        "SELECT * FROM messages WHERE thread_id=? ORDER BY internal_date DESC LIMIT ?",
-        (id, MAX_THREAD_MESSAGES),
+        f"SELECT * FROM messages WHERE thread_id IN ({','.join('?' * len(members))}) "
+        "ORDER BY internal_date DESC LIMIT ?",
+        (*members, MAX_THREAD_MESSAGES),
     ).fetchall()
     out["messages"] = [
         {
@@ -359,6 +386,9 @@ def execute_tool(
             result: Any = state.mark_done(conn, str(args.get("id", "")), done is not False)
         elif name == "snooze":
             result = state.snooze(conn, str(args.get("id", "")), str(args.get("until", "")))
+        elif name == "unlink_thread":
+            other = args.get("other_id")
+            result = links.unlink(conn, str(args.get("id", "")), str(other) if other else None)
         elif name == "set_sender_rule":
             result = state.set_sender_rule(
                 conn, str(args.get("sender", "")), str(args.get("rule", ""))

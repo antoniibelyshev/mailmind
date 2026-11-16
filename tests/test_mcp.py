@@ -9,7 +9,7 @@ from mailmind import assistant, cli, gmail, mcp_server
 from mailmind.config import Settings, load_settings, parse_mcp_allow
 
 BASE = {"search_threads", "get_thread", "list_open_items", "stats"}
-STATE = {"mark_done", "snooze", "set_sender_rule"}
+STATE = {"mark_done", "snooze", "set_sender_rule", "unlink_thread"}
 
 
 @pytest.fixture

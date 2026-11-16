@@ -1,9 +1,9 @@
 """MCP server (stdio) exposing the assistant's tools to other agents.
 
 Read-only base: search_threads, get_thread, list_open_items, stats. Opt-in capabilities:
-"state" (mark_done, snooze, set_sender_rule: local state only) and "gmail" (search_gmail:
-read-only fetch into the local DB). Gmail is never modified; nothing here calls Claude or
-Telegram. stdout carries the protocol, so all logging goes to stderr.
+"state" (mark_done, snooze, set_sender_rule, unlink_thread: local state only)
+and "gmail" (search_gmail: read-only fetch into the local DB). Gmail is never modified; nothing
+here calls Claude or Telegram. stdout carries the protocol, so all logging goes to stderr.
 """
 
 from __future__ import annotations

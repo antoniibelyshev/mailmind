@@ -8,9 +8,11 @@ import re
 import sqlite3
 import time
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from . import links
 from .config import Settings
 from .llm import LLM, LLMError
 
@@ -88,8 +90,14 @@ def _neutralize(text: str) -> str:
     return re.sub(r"<(/?)\s*thread_data", r"<\1_thread_data", text, flags=re.I)
 
 
-def build_user_prompt(thread: sqlite3.Row, messages: list[sqlite3.Row]) -> str:
-    """messages: oldest first; only the latest MAX_MESSAGES are included."""
+def build_user_prompt(
+    thread: Any, messages: list[sqlite3.Row], linked_subjects: Sequence[str] = ()
+) -> str:
+    """messages: oldest first; only the latest MAX_MESSAGES are included.
+
+    `linked_subjects`: subjects of other email threads linked to this one as the same matter
+    (their messages are part of `messages`).
+    """
     shown = messages[-MAX_MESSAGES:]
     parts = [
         "<thread_data>",
@@ -97,6 +105,9 @@ def build_user_prompt(thread: sqlite3.Row, messages: list[sqlite3.Row]) -> str:
         f"Total messages: {len(messages)} (showing latest {len(shown)})",
         f"Previous state: {_clip(thread['state_json'], MAX_STATE_CHARS) or '(none)'}",
     ]
+    if linked_subjects:
+        subjects = "; ".join(_clip(s, MAX_FIELD_CHARS) for s in linked_subjects)
+        parts.append(f"Linked earlier threads (same matter, separate email threads): {subjects}")
     for m in shown:
         body = m["body_text"] or m["snippet"]
         parts.append(
@@ -166,10 +177,14 @@ def apply_vip_bump(result: TriageResult, senders: list[str], vips: tuple[str, ..
 
 
 def triage_thread(
-    llm: LLM, settings: Settings, thread: sqlite3.Row, messages: list[sqlite3.Row]
+    llm: LLM,
+    settings: Settings,
+    thread: Any,
+    messages: list[sqlite3.Row],
+    linked_subjects: Sequence[str] = (),
 ) -> TriageResult:
     system = build_system_prompt(settings)
-    user = build_user_prompt(thread, messages)
+    user = build_user_prompt(thread, messages, linked_subjects)
     last: Exception | None = None
     for _ in range(2):  # one retry on invalid output
         raw = llm.complete_json(
@@ -222,19 +237,25 @@ def triage_pending(
         r["pattern"] for r in conn.execute("SELECT pattern FROM sender_rules WHERE rule='noise'")
     )
     settings = replace(settings, vip_senders=settings.vip_senders + vip_rules)
+    if settings.link_max_candidates > 0:
+        _retry_links(conn, llm, settings, limit)
     threads = conn.execute(
         "SELECT * FROM threads WHERE triaged_at IS NULL ORDER BY last_message_at DESC LIMIT ?",
         (limit,),
     ).fetchall()
     run = TriageRun()
     streak = 0
+    handled: set[str] = set()
     for thread in threads:
-        messages = conn.execute(
-            "SELECT * FROM messages WHERE thread_id = ? ORDER BY internal_date, id",
-            (thread["id"],),
-        ).fetchall()
+        if thread["id"] in handled:  # already triaged this pass as part of a linked item
+            continue
+        if settings.link_max_candidates > 0:
+            links.refresh_links(conn, llm, settings, thread["id"])  # never raises LLMError
+        canonical, members = links.regroup(conn, thread["id"])
+        handled.update(members)
+        item, messages, linked_subjects = _item_context(conn, canonical, members)
         try:
-            r = triage_thread(llm, settings, thread, messages)
+            r = triage_thread(llm, settings, item, messages, linked_subjects)
         except (TriageError, LLMError) as exc:
             msg = str(exc)
             log.warning("triage failed for thread %s: %s", thread["id"], msg)
@@ -253,6 +274,7 @@ def triage_pending(
             r = replace(
                 r, category="noise", priority=1, needs_reply=False, needs_action=False, action=None
             )
+        now = int(time.time())
         with conn:
             conn.execute(
                 "UPDATE threads SET category=?, priority=?, summary=?, state_json=?, "
@@ -266,9 +288,61 @@ def triage_pending(
                     int(r.needs_reply),
                     int(r.needs_action),
                     r.action,
-                    int(time.time()),
-                    thread["id"],
+                    now,
+                    canonical,
                 ),
+            )
+            # linked threads are part of this item: no separate triage for them
+            conn.execute(
+                "UPDATE threads SET triaged_at=? WHERE canonical_id=? AND triaged_at IS NULL",
+                (now, canonical),
             )
         run.done += 1
     return run
+
+
+def _item_context(
+    conn: sqlite3.Connection, canonical: str, members: list[str]
+) -> tuple[dict[str, Any], list[sqlite3.Row], list[str]]:
+    """The prompt view of a (possibly linked) item: its messages across all linked threads,
+    the latest previous state of any member, and the other members' subjects."""
+    marks = ",".join("?" * len(members))
+    rows = {
+        r["id"]: r
+        for r in conn.execute(f"SELECT * FROM threads WHERE id IN ({marks})", members).fetchall()
+    }
+    head = rows[canonical]
+    state = head["state_json"]
+    if not state:
+        prior = [r for r in rows.values() if r["state_json"] and r["triaged_at"]]
+        if prior:
+            state = max(prior, key=lambda r: r["triaged_at"])["state_json"]
+    messages = conn.execute(
+        f"SELECT * FROM messages WHERE thread_id IN ({marks}) ORDER BY internal_date, id",
+        members,
+    ).fetchall()
+    others = sorted(
+        (r for i, r in rows.items() if i != canonical), key=lambda r: r["last_message_at"] or 0
+    )
+    item = {"id": canonical, "subject": head["subject"], "state_json": state}
+    return item, messages, [r["subject"] or "(no subject)" for r in others]
+
+
+def _retry_links(conn: sqlite3.Connection, llm: LLM, settings: Settings, limit: int) -> None:
+    """Assess links of already-triaged threads whose check failed or never ran (e.g. right
+    after the upgrade), within the link window. A new link sends the item back to triage."""
+    cutoff = int(time.time()) - settings.link_window_days * 86400
+    rows = conn.execute(
+        "SELECT id FROM threads WHERE triaged_at IS NOT NULL AND links_checked_at IS NULL "
+        "AND (category IS NULL OR category != 'noise') "
+        "AND (CASE WHEN last_message_at > 100000000000 THEN last_message_at / 1000 "
+        "ELSE last_message_at END) >= ? ORDER BY last_message_at DESC LIMIT ?",
+        (cutoff, limit),
+    ).fetchall()
+    for row in rows:
+        result = links.refresh_links(conn, llm, settings, row["id"])
+        if result.linked:
+            with conn:
+                conn.execute("UPDATE threads SET triaged_at = NULL WHERE id = ?", (row["id"],))
+        if result.failed:
+            break  # the LLM is likely unavailable: retry on a later pass

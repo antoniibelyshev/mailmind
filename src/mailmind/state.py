@@ -8,15 +8,22 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
+from .links import members_of
 from .triage import is_vip
 
 RULES = ("vip", "noise")
 
 
 def open_clause(now: int | None = None) -> tuple[str, list[int]]:
-    """SQL (alias `t`) selecting threads that are neither done nor snoozed."""
+    """SQL (alias `t`) selecting open items: threads that are neither done nor snoozed, and
+    not merged into a linked item (`canonical_id` set: the item's canonical thread stands
+    for them)."""
     now = int(time.time()) if now is None else now
-    return "(t.done = 0 AND (t.snoozed_until IS NULL OR t.snoozed_until <= ?))", [now]
+    return (
+        "(t.canonical_id IS NULL AND t.done = 0 AND "
+        "(t.snoozed_until IS NULL OR t.snoozed_until <= ?))",
+        [now],
+    )
 
 
 def latest_sender(conn: sqlite3.Connection, thread_id: str) -> str | None:
@@ -39,12 +46,16 @@ def _thread_exists(conn: sqlite3.Connection, thread_id: str) -> bool:
 def mark_done(conn: sqlite3.Connection, thread_id: str, done: bool = True) -> dict[str, Any]:
     if not _thread_exists(conn, thread_id):
         return {"error": f"no thread with id {thread_id!r}"}
+    members = members_of(conn, thread_id)  # a linked item: done applies to all its threads
     with conn:
-        conn.execute(
+        conn.executemany(
             "UPDATE threads SET done = ?, snoozed_until = NULL WHERE id = ?",
-            (int(done), thread_id),
+            [(int(done), m) for m in members],
         )
-    return {"ok": True, "id": thread_id, "done": done}
+    out: dict[str, Any] = {"ok": True, "id": thread_id, "done": done}
+    if len(members) > 1:
+        out["linked_threads"] = members
+    return out
 
 
 def _parse_until(value: str) -> int:
@@ -63,8 +74,11 @@ def snooze(conn: sqlite3.Connection, thread_id: str, until: str) -> dict[str, An
     ts = _parse_until(until)
     if ts <= time.time():
         return {"error": "until must be in the future"}
+    members = members_of(conn, thread_id)  # a linked item: snooze applies to all its threads
     with conn:
-        conn.execute("UPDATE threads SET snoozed_until = ? WHERE id = ?", (ts, thread_id))
+        conn.executemany(
+            "UPDATE threads SET snoozed_until = ? WHERE id = ?", [(ts, m) for m in members]
+        )
     return {
         "ok": True,
         "id": thread_id,
