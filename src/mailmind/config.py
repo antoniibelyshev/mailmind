@@ -69,6 +69,7 @@ EXAMPLE_CONFIG = """\
 # min_priority = 4              # alert on threads with priority >= this (or from a VIP)
 # max_alerts_per_run = 5        # more alerts than this at once: the rest go in one message
 # quiet_hours = "22:00-07:00"   # hold alerts for the digest during this local-time window
+# remind_later_hours = 4        # the "Remind later" button snoozes the thread this long
 
 [chat]
 # thread_idle_hours = 24   # a chat thread idle longer expires; replying to it starts a new one
@@ -113,6 +114,7 @@ class Settings:
     triage_batch_limit: int = 20
     notify_min_priority: int = 4
     notify_max_alerts_per_run: int = 5
+    remind_later_hours: float = 4
     digest_max_items: int = 15
     quiet_hours: str | None = None
     llm_backend: str = "auto"
@@ -268,6 +270,9 @@ def load_settings(
     if idle_hours <= 0:
         raise ValueError(f"invalid [chat] thread_idle_hours {idle_hours!r}, expected > 0")
     max_alerts = int(notify.get("max_alerts_per_run", defaults.notify_max_alerts_per_run))
+    remind_hours = float(notify.get("remind_later_hours", defaults.remind_later_hours))
+    if remind_hours <= 0:
+        raise ValueError(f"invalid [notify] remind_later_hours {remind_hours!r}, expected > 0")
     max_items = int(digest.get("max_items", defaults.digest_max_items))
     if max_alerts < 1:
         raise ValueError(f"invalid [notify] max_alerts_per_run {max_alerts!r}, expected >= 1")
@@ -297,6 +302,7 @@ def load_settings(
         triage_batch_limit=int(triage.get("batch_limit", defaults.triage_batch_limit)),
         notify_min_priority=int(notify.get("min_priority", defaults.notify_min_priority)),
         notify_max_alerts_per_run=max_alerts,
+        remind_later_hours=remind_hours,
         digest_max_items=max_items,
         quiet_hours=quiet_hours,
         llm_backend=backend,

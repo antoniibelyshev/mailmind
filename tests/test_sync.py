@@ -257,7 +257,7 @@ def test_backfill_adds_only_new_and_keeps_state(conn):
     class Sender:
         sent = []
 
-        def send_message(self, chat_id, text):
+        def send_message(self, chat_id, text, **kw):
             self.sent.append(text)
 
     s = Sender()
