@@ -887,6 +887,17 @@ class ServiceStep:
             return
         ctx.say(LINGER_NOTE.format(user=user))
 
+    def _load_mac(self, ctx: Context, plist: Path) -> tuple[int, str]:
+        """(Re)load the agent from the plist: bootout if loaded, then bootstrap (or load)."""
+        target = self._target(ctx)
+        if ctx.run_cmd(["launchctl", "print", target])[0] == 0:
+            ctx.run_cmd(["launchctl", "bootout", target])  # reload with the new plist
+        code, out = ctx.run_cmd(["launchctl", "bootstrap", f"gui/{ctx.uid}", str(plist)])
+        if code != 0:
+            code, out2 = ctx.run_cmd(["launchctl", "load", "-w", str(plist)])
+            out = f"{out.strip()}\n{out2.strip()}".strip()
+        return code, out
+
     def _install_mac(self, ctx: Context, argv: list[str], path: str) -> Outcome:
         plist, log_file = self._plist_file(ctx), self._log_file(ctx)
         try:
@@ -895,13 +906,7 @@ class ServiceStep:
         except OSError as exc:
             return failed(f"could not write {plist}: {exc}", "check the permissions of that folder")
         ctx.say(f"Wrote {plist}")
-        target = self._target(ctx)
-        if ctx.run_cmd(["launchctl", "print", target])[0] == 0:
-            ctx.run_cmd(["launchctl", "bootout", target])  # reload with the new plist
-        code, out = ctx.run_cmd(["launchctl", "bootstrap", f"gui/{ctx.uid}", str(plist)])
-        if code != 0:
-            code, out2 = ctx.run_cmd(["launchctl", "load", "-w", str(plist)])
-            out = f"{out.strip()}\n{out2.strip()}".strip()
+        code, out = self._load_mac(ctx, plist)
         if code != 0:
             return failed(
                 f"launchctl could not load {plist}: {out or code}",
@@ -923,6 +928,56 @@ class ServiceStep:
             )
         self._how_to(ctx)
         return ok(f"mailmind is running as a launchd agent ({plist}).")
+
+    # --- restart ---
+
+    def restart(self, ctx: Context) -> Outcome:
+        """Restart the installed service so new code takes effect (loads it if not loaded)."""
+        mac = ctx.platform == "darwin"
+        if not (mac or ctx.platform.startswith("linux")):
+            return failed(
+                f"no background service on {ctx.platform}",
+                "stop `mailmind run` (Ctrl-C) and start it again",
+            )
+        installed = self._plist_file(ctx) if mac else self._unit_file(ctx)
+        if not installed.is_file():
+            return failed(
+                "no background service is installed",
+                "run `mailmind init` to install it; if you run `mailmind run` in a terminal "
+                "instead, stop it (Ctrl-C) and start it again",
+            )
+        if mac:
+            code, out = self._load_mac(ctx, installed)
+            fix = f"run `launchctl bootstrap gui/{ctx.uid} {installed}` in a terminal to see why"
+        else:
+            code, out = self._systemctl(ctx, "daemon-reload")
+            if code == 0:
+                code, out = self._systemctl(ctx, "restart", SERVICE_NAME)
+            fix = f"check `systemctl --user status {SERVICE_NAME}`"
+        if code != 0:
+            return failed(f"could not restart the service: {out.strip() or code}", fix)
+        ctx.say(f"Restarted; checking that it keeps running ({ctx.service_wait:g}s)...")
+        ctx.sleep(ctx.service_wait)
+        if mac:
+            running = self._mac_running(ctx)
+            try:
+                lines = self._log_file(ctx).read_text(errors="replace").splitlines()[-20:]
+                logs = "\n".join(lines)
+            except OSError:
+                logs = "(no log file yet)"
+        else:
+            running = self._linux_running(ctx)
+            _, logs = ctx.run_cmd(
+                ["journalctl", "--user", "-u", SERVICE_NAME, "-n", "20", "--no-pager"]
+            )
+        ctx.say(f"Last log lines:\n{logs.rstrip()}")
+        if not running:
+            return failed(
+                "the service restarted but is not running",
+                "fix the error in the log lines above",
+            )
+        self._how_to(ctx)
+        return ok("mailmind restarted and is running.")
 
 
 # --- runner ----------------------------------------------------------------------------------

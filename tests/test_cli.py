@@ -200,3 +200,10 @@ def test_telegram_setup_tty_decline_does_not_save(tmp_path, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda p="": "n")
     assert main(["telegram-setup", "--wait", "1"]) == 0
     assert not (tmp_path / "env").exists()
+
+
+def test_restart_command_reports_missing_service(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("MAILMIND_CONFIG", str(tmp_path / "config.toml"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert main(["restart"]) == 1
+    assert "mailmind init" in capsys.readouterr().out

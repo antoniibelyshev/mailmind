@@ -32,6 +32,15 @@ def cmd_init(args: argparse.Namespace) -> int:
     return run_wizard(Context(resolve_config_path(args.config, os.environ)))
 
 
+def cmd_restart(args: argparse.Namespace) -> int:
+    from .setup import Context, ServiceStep
+
+    ctx = Context(resolve_config_path(args.config, os.environ))
+    out = ServiceStep().restart(ctx)
+    ctx.say(out.message + (f"\n  fix: {out.fix}" if out.fix else ""))
+    return 0 if out.ok else 1
+
+
 def cmd_auth(args: argparse.Namespace) -> int:
     from .gmail import AuthError, load_credentials
 
@@ -320,6 +329,10 @@ def build_parser() -> argparse.ArgumentParser:
         " (safe to rerun)",
     )
     p_init.set_defaults(func=cmd_init)
+    p_restart = sub.add_parser(
+        "restart", help="restart the background service (after git pull) so new code takes effect"
+    )
+    p_restart.set_defaults(func=cmd_restart)
     p_auth = sub.add_parser("auth", help="authorize read-only Gmail access (opens a browser)")
     p_auth.set_defaults(func=cmd_auth)
     p_sync = sub.add_parser("sync", help="sync Gmail into the local database")

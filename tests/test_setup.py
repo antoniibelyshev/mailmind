@@ -776,3 +776,88 @@ def test_set_toml_keys_inline_table_fails_clearly():
     text = 'llm = {backend = "x"}\n'
     with pytest.raises(ValueError, match="inline tables and dotted keys"):
         setup.set_toml_keys(text, "llm", {"backend": "api"})
+
+
+# --- restart ---------------------------------------------------------------------------------
+
+
+def test_restart_linux_restarts_unit(tmp_path):
+    ctx, runner = svc_ctx(tmp_path, rules={("journalctl",): (0, "started ok\n")})
+    step = setup.ServiceStep()
+    unit = step._unit_file(ctx)
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\n")
+    out = step.restart(ctx)
+    assert out.ok and "restarted" in out.message
+    assert runner.ran("systemctl", "--user", "restart", "mailmind")
+    assert "started ok" in ctx.io.text
+
+
+def test_restart_linux_not_running_fails_with_logs(tmp_path):
+    rules = {**LINUX_NOT_RUNNING, ("journalctl",): (0, "boom\n")}
+    ctx, _ = svc_ctx(tmp_path, rules=rules)
+    step = setup.ServiceStep()
+    unit = step._unit_file(ctx)
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\n")
+    out = step.restart(ctx)
+    assert not out.ok and "not running" in out.message
+    assert "boom" in ctx.io.text
+
+
+def test_restart_without_service_points_to_init(tmp_path):
+    for platform in ("linux", "darwin"):
+        ctx, runner = svc_ctx(tmp_path, platform=platform)
+        out = setup.ServiceStep().restart(ctx)
+        assert not out.ok and "mailmind init" in out.fix and "mailmind run" in out.fix
+        assert runner.calls == []
+
+
+def _mac_plist(ctx):
+    plist = setup.ServiceStep()._plist_file(ctx)
+    plist.parent.mkdir(parents=True)
+    plist.write_text("<plist/>")
+    return plist
+
+
+def test_restart_macos_not_loaded_bootstraps(tmp_path):
+    rules = {("launchctl", "print"): [(113, ""), (0, "state = running")]}
+    ctx, runner = svc_ctx(tmp_path, platform="darwin", rules=rules)
+    plist = _mac_plist(ctx)
+    out = setup.ServiceStep().restart(ctx)
+    assert out.ok
+    assert runner.ran("launchctl", "bootstrap", "gui/501", str(plist))
+    assert not runner.ran("launchctl", "bootout")
+    assert not runner.ran("launchctl", "kickstart")
+
+
+def test_restart_macos_loaded_boots_out_then_bootstraps(tmp_path):
+    rules = {("launchctl", "print"): (0, "state = running")}
+    ctx, runner = svc_ctx(tmp_path, platform="darwin", rules=rules)
+    plist = _mac_plist(ctx)
+    assert setup.ServiceStep().restart(ctx).ok
+    assert runner.calls.index(["launchctl", "bootout", "gui/501/com.mailmind"]) < (
+        runner.calls.index(["launchctl", "bootstrap", "gui/501", str(plist)])
+    )
+
+
+def test_restart_macos_load_failure_and_not_running(tmp_path):
+    rules = {
+        ("launchctl", "print"): (113, ""),
+        ("launchctl", "bootstrap"): (5, "nope"),
+        ("launchctl", "load"): (5, "nope2"),
+    }
+    ctx, _ = svc_ctx(tmp_path, platform="darwin", rules=rules)
+    _mac_plist(ctx)
+    out = setup.ServiceStep().restart(ctx)
+    assert not out.ok and "nope2" in out.message
+    ctx, _ = svc_ctx(tmp_path / "b", platform="darwin", rules={("launchctl", "print"): (0, "")})
+    _mac_plist(ctx)
+    out = setup.ServiceStep().restart(ctx)
+    assert not out.ok and "not running" in out.message
+
+
+def test_restart_unsupported_platform(tmp_path):
+    ctx, runner = svc_ctx(tmp_path, platform="win32")
+    assert not setup.ServiceStep().restart(ctx).ok
+    assert runner.calls == []

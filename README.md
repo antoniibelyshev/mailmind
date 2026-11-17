@@ -28,6 +28,19 @@ This puts `mailmind` on your PATH (`~/.local/bin`); run `uv tool update-shell` i
 directory is not on PATH yet. The install is editable, so code changes are picked up; re-run
 the command (add `--reinstall`) after changing dependencies in `pyproject.toml`.
 
+### Upgrading
+
+```sh
+git pull
+mailmind restart
+```
+
+`mailmind restart` restarts the background service (systemd user unit or launchd agent; it
+loads the launchd agent if it is not loaded) and shows the last log lines. Only when
+dependencies changed, run `uv tool install --editable . --reinstall` first. Without an
+installed service it points you to `mailmind init`; a foreground `mailmind run` has to be
+stopped (Ctrl-C) and started again by hand.
+
 ## Usage
 
 Commands (global options: `--config PATH`, `--version`):
