@@ -117,6 +117,7 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX idx_thread_links_linked ON thread_links(linked_thread_id);
     """,
+    "ALTER TABLE messages ADD COLUMN attachments TEXT;",
 ]
 
 

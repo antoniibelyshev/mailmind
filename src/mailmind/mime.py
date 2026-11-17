@@ -84,6 +84,21 @@ def _collect(part: dict, plain: list[str], html: list[str]) -> None:
         _collect(sub, plain, html)
 
 
+def _attachments(part: dict, out: list[str]) -> None:
+    name = decode_header_value(part.get("filename"))
+    if name:
+        out.append(f"{name} ({(part.get('mimeType') or 'unknown').lower()})")
+    for sub in part.get("parts") or []:
+        _attachments(sub, out)
+
+
+def extract_attachments(payload: dict) -> str:
+    """Attachment filenames with mime type, e.g. `cv.pdf (application/pdf); a.png (image/png)`."""
+    out: list[str] = []
+    _attachments(payload, out)
+    return "; ".join(out)
+
+
 def extract_body(payload: dict) -> str:
     """Prefer text/plain parts; fall back to HTML stripped with the stdlib parser."""
     plain: list[str] = []
@@ -106,6 +121,7 @@ def parse_message(msg: dict) -> dict:
         "to_addrs": decode_header_value(headers.get("to")),
         "cc_addrs": decode_header_value(headers.get("cc")),
         "reply_to": decode_header_value(headers.get("reply-to")),
+        "attachments": extract_attachments(payload),
         "date": headers.get("date", ""),
         "subject": decode_header_value(headers.get("subject")),
         "snippet": msg.get("snippet", ""),

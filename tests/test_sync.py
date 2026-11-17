@@ -270,3 +270,18 @@ def test_backfill_rejects_non_positive_days(conn):
 
     with pytest.raises(ValueError):
         run_backfill(conn, FakeGmail(), 0)
+
+
+def test_parse_message_reply_to_and_attachments():
+    m = msg("1")
+    m["payload"]["headers"].append({"name": "Reply-To", "value": "r@y.com"})
+    m["payload"].update(mimeType="multipart/mixed", body={})
+    m["payload"]["parts"] = [
+        {"mimeType": "text/plain", "body": {"data": b64("hi")}},
+        {"mimeType": "application/pdf", "filename": "cv.pdf", "body": {"attachmentId": "a"}},
+    ]
+    rec = parse_message(m)
+    assert rec["reply_to"] == "r@y.com"
+    assert rec["attachments"] == "cv.pdf (application/pdf)"
+    assert rec["body_text"] == "hi"
+    assert parse_message(msg("2"))["attachments"] == ""
