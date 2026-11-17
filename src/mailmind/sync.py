@@ -12,7 +12,16 @@ from .links import store_labels
 from .mime import parse_message
 
 HISTORY_KEY = "history_id"
-CONTENT_FIELDS = ("from_addr", "to_addrs", "cc_addrs", "subject", "body_text", "label_ids")
+CONTENT_FIELDS = (
+    "from_addr",
+    "to_addrs",
+    "cc_addrs",
+    "reply_to",
+    "attachments",
+    "subject",
+    "body_text",
+    "label_ids",
+)
 COLUMNS = (
     "id",
     "thread_id",
@@ -26,6 +35,7 @@ COLUMNS = (
     "label_ids",
     "internal_date",
     "reply_to",
+    "attachments",
 )
 
 
@@ -53,7 +63,7 @@ def _set_history_id(conn: sqlite3.Connection, value: str) -> None:
 def upsert_message(conn: sqlite3.Connection, rec: dict) -> bool:
     """Insert/update a message and its thread. Returns True if content changed."""
     old = conn.execute("SELECT * FROM messages WHERE id = ?", (rec["id"],)).fetchone()
-    changed = old is None or any(old[f] != rec[f] for f in CONTENT_FIELDS)
+    changed = old is None or any((old[f] or "") != (rec.get(f) or "") for f in CONTENT_FIELDS)
     conn.execute(
         "INSERT OR IGNORE INTO threads (id, subject, last_message_at) VALUES (?, ?, ?)",
         (rec["thread_id"], rec["subject"], rec["internal_date"]),

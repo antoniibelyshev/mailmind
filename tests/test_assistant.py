@@ -324,3 +324,16 @@ def test_search_gmail_absent_without_client(conn):
     assistant.ask(conn, llm, Settings(), "q")
     assert "search_gmail" not in [t["name"] for t in llm.calls[0]["tools"]]
     assert "unknown tool" in assistant.run_tool(conn, "search_gmail", {"query": "x"})
+
+
+def test_get_thread_returns_cc_reply_to_and_attachments(conn):
+    conn.execute(
+        "UPDATE messages SET cc_addrs='boss@acme.com', reply_to='r@y.com', "
+        "attachments='a.pdf (application/pdf)' WHERE thread_id='t2'"
+    )
+    m = assistant.get_thread(conn, "t2")["messages"][0]
+    assert (m["cc"], m["reply_to"], m["attachments"]) == (
+        "boss@acme.com",
+        "r@y.com",
+        "a.pdf (application/pdf)",
+    )

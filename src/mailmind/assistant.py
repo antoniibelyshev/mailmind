@@ -306,6 +306,9 @@ def get_thread(conn: sqlite3.Connection, id: str) -> dict[str, Any]:
         {
             "from": m["from_addr"],
             "to": m["to_addrs"],
+            "cc": m["cc_addrs"],
+            "reply_to": m["reply_to"],
+            "attachments": m["attachments"],
             "date": m["date"],
             "body": _clip(m["body_text"] or m["snippet"], MAX_BODY_CHARS),
         }
