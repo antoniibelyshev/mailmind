@@ -89,7 +89,10 @@ class TelegramClient:
         return self.call("getMe", {}) or {}
 
     def get_updates(self, offset: int | None = None, timeout: int = 25) -> list[dict[str, Any]]:
-        payload: dict[str, Any] = {"timeout": timeout, "allowed_updates": ["message"]}
+        payload: dict[str, Any] = {
+            "timeout": timeout,
+            "allowed_updates": ["message", "callback_query"],
+        }
         if offset is not None:
             payload["offset"] = offset
         return self.call("getUpdates", payload, timeout=timeout + 10) or []
@@ -101,10 +104,15 @@ class TelegramClient:
         *,
         reply_to_message_id: int | None = None,
         message_thread_id: int | None = None,
+        reply_markup: dict[str, Any] | None = None,
     ) -> list[int]:
-        """Send (split if long); returns the sent message ids, one per chunk."""
+        """Send (split if long); returns the sent message ids, one per chunk.
+
+        `reply_markup` (e.g. an inline keyboard) is attached to the last chunk only.
+        """
         ids: list[int] = []
-        for chunk in split_message(html_text):
+        chunks = split_message(html_text)
+        for n, chunk in enumerate(chunks):
             payload: dict[str, Any] = {
                 "chat_id": chat_id,
                 "text": chunk,
@@ -118,7 +126,28 @@ class TelegramClient:
                 }
             if message_thread_id is not None:
                 payload["message_thread_id"] = message_thread_id
+            if reply_markup is not None and n == len(chunks) - 1:
+                payload["reply_markup"] = reply_markup
             result = self.call("sendMessage", payload)
             if isinstance(result, dict) and isinstance(result.get("message_id"), int):
                 ids.append(result["message_id"])
         return ids
+
+    def answer_callback_query(self, callback_query_id: str, text: str = "") -> None:
+        payload: dict[str, Any] = {"callback_query_id": callback_query_id}
+        if text:
+            payload["text"] = text
+        self.call("answerCallbackQuery", payload)
+
+    def edit_message_text(self, chat_id: int | str, message_id: int, html_text: str) -> None:
+        """Replace a message's text; no reply_markup is sent, so its buttons are removed."""
+        self.call(
+            "editMessageText",
+            {
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "text": html_text[:MAX_MESSAGE_CHARS],
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            },
+        )

@@ -39,6 +39,14 @@ class FakeSender:
         self.sent: list[tuple[str, str]] = []
         self.kwargs: list[dict] = []
         self.ids: list[int] = []
+        self.answers: list[tuple[str, str]] = []
+        self.edits: list[tuple[int, str]] = []
+
+    def answer_callback_query(self, callback_query_id, text=""):
+        self.answers.append((callback_query_id, text))
+
+    def edit_message_text(self, chat_id, message_id, html_text):
+        self.edits.append((message_id, html_text))
 
     def send_message(self, chat_id, html_text, **kwargs):
         self.sent.append((str(chat_id), html_text))

@@ -2,6 +2,7 @@ import json
 from datetime import timedelta
 
 from conftest import NOW, add_thread
+from mailmind import notify
 from mailmind.bot import PRUNE_GRACE_SECONDS, Bot
 from mailmind.config import Settings
 from mailmind.llm import ChatTurn, LLMError, ToolCall
@@ -342,3 +343,63 @@ def test_forum_topic_expiry_then_prune_after_grace(conn, sender):
     assert "expired" in sender.sent[-1][1]
     assert contents(llm.calls[-1]) == ["third"]
     assert conn.execute("SELECT COUNT(*) FROM chat_threads").fetchone()[0] == 1
+
+
+def cb_update(data, chat=555, mid=7, cid="c1"):
+    return {
+        "update_id": 1,
+        "callback_query": {
+            "id": cid,
+            "data": data,
+            "message": {"chat": {"id": chat}, "message_id": mid, "text": "🔔 Hi <b>"},
+        },
+    }
+
+
+def alert_buttons(conn, sender, **settings):
+    add_thread(conn, "a", priority=5)
+    notify.send_alerts(conn, Settings(**settings), sender, CHAT, NOW)
+    kb = sender.kwargs[0]["reply_markup"]["inline_keyboard"][0]
+    return {b["text"]: b["callback_data"] for b in kb}
+
+
+def test_callback_done_marks_done_and_edits_message(conn, sender):
+    buttons = alert_buttons(conn, sender)
+    bot = make_bot(conn, sender)
+    bot.handle_update(cb_update(buttons["✓ Done"]))
+    assert conn.execute("SELECT done FROM threads WHERE id='a'").fetchone()[0] == 1
+    assert sender.answers[0][0] == "c1"
+    ((mid, text),) = sender.edits
+    assert mid == 7 and "✓ Done" in text and "&lt;b&gt;" in text
+
+
+def test_callback_remind_later_snoozes_for_configured_hours(conn, sender):
+    buttons = alert_buttons(conn, sender, remind_later_hours=2)
+    bot = make_bot(conn, sender, settings=Settings(remind_later_hours=2))
+    bot.handle_update(cb_update(buttons["⏰ Remind later"]))
+    row = conn.execute("SELECT done, snoozed_until FROM threads WHERE id='a'").fetchone()
+    assert row["done"] == 0 and row["snoozed_until"] == int(NOW.timestamp()) + 2 * 3600
+    assert "Reminded in 2h" in sender.edits[0][1]
+
+
+def test_callback_from_wrong_chat_is_ignored(conn, sender):
+    buttons = alert_buttons(conn, sender)
+    make_bot(conn, sender).handle_update(cb_update(buttons["✓ Done"], chat=999))
+    assert conn.execute("SELECT done FROM threads WHERE id='a'").fetchone()[0] == 0
+    assert not sender.answers and not sender.edits
+
+
+def test_stale_or_garbage_callbacks_are_harmless(conn, sender):
+    alert_buttons(conn, sender)
+    bot = make_bot(conn, sender)
+    for data in ("a:d:9999", "a:zz:1", "nope", "a:d:x", None, "a:d:1:2"):
+        bot.handle_update(cb_update(data))
+    assert len(sender.answers) == 6 and not sender.edits
+    assert all("no longer available" in t for _, t in sender.answers)
+    assert conn.execute("SELECT done FROM threads WHERE id='a'").fetchone()[0] == 0
+    # a deleted mail thread: answered, no crash
+    conn.execute("DELETE FROM messages WHERE thread_id='a'")
+    conn.execute("DELETE FROM threads WHERE id='a'")
+    conn.commit()
+    bot.handle_update(cb_update("a:d:1"))
+    assert "not found" in sender.answers[-1][1]

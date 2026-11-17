@@ -96,3 +96,19 @@ def test_send_message_returns_ids_and_replies_in_topic():
     s = FakeSession({"ok": True, "result": {"message_id": 1}})
     TelegramClient("T", s).send_message(42, "x")
     assert "reply_parameters" not in s.calls[0][1] and "message_thread_id" not in s.calls[0][1]
+
+
+def test_reply_markup_goes_on_last_chunk_only():
+    s = FakeSession(*[{"ok": True, "result": {"message_id": 1}}] * 3)
+    kb = {"inline_keyboard": [[{"text": "x", "callback_data": "y"}]]}
+    TelegramClient("T", s).send_message(1, "a\n" * 3000, reply_markup=kb)
+    payloads = [c[1] for c in s.calls]
+    assert len(payloads) > 1
+    assert all("reply_markup" not in p for p in payloads[:-1])
+    assert payloads[-1]["reply_markup"] == kb
+
+
+def test_get_updates_requests_callback_queries():
+    s = FakeSession({"ok": True, "result": []})
+    TelegramClient("T", s).get_updates()
+    assert "callback_query" in s.calls[0][1]["allowed_updates"]

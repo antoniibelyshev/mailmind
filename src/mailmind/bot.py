@@ -100,6 +100,10 @@ class Bot:
 
     def handle_update(self, update: dict[str, Any]) -> None:
         """Serve the configured chat only; anything else is dropped without a reply."""
+        cb = update.get("callback_query")
+        if isinstance(cb, dict):
+            self.handle_callback(cb)
+            return
         msg = update.get("message")
         if not isinstance(msg, dict):
             return
@@ -123,6 +127,48 @@ class Bot:
             )
         finally:
             self._topic = None
+
+    def handle_callback(self, cb: dict[str, Any]) -> None:
+        """A button press: 'a:<action code>:<chat thread id>' from the configured chat only."""
+        cb_id = cb.get("id")
+        message = cb.get("message")
+        chat = message.get("chat") if isinstance(message, dict) else None
+        if not isinstance(message, dict) or not isinstance(chat, dict):
+            return
+        if str(chat.get("id")) != self.chat_id:
+            log.warning("ignored callback from unauthorized chat")
+            return
+        if not isinstance(cb_id, str):
+            return
+        result = self._apply_action(cb.get("data"))
+        self.client.answer_callback_query(cb_id, result or "This action is no longer available.")
+        message_id, text = message.get("message_id"), message.get("text")
+        if result and isinstance(message_id, int):
+            body = f"{escape(text)}\n\n" if isinstance(text, str) else ""
+            try:  # editing drops the buttons; the action itself already succeeded
+                self.client.edit_message_text(self.chat_id, message_id, body + escape(result))
+            except TelegramError as exc:
+                log.error("could not edit message after action: %s", exc)
+
+    def _apply_action(self, data: object) -> str | None:
+        """Run the action; return its result label, or None for unknown/stale callbacks."""
+        parts = data.split(":") if isinstance(data, str) else []
+        if len(parts) != 3 or parts[0] != notify.CALLBACK_PREFIX or not parts[2].isdigit():
+            return None
+        action = notify.ACTIONS.get(parts[1])
+        row = self.conn.execute(
+            "SELECT * FROM chat_threads WHERE id = ?", (int(parts[2]),)
+        ).fetchone()
+        if action is None or row is None:
+            return None
+        try:
+            ctx = json.loads(row["context_json"] or "null")
+        except ValueError:
+            return None
+        mail_id = ctx.get("mail_thread_id") if isinstance(ctx, dict) else None
+        if not mail_id:
+            return None
+        return action[1](self.conn, self.settings, str(mail_id), self.clock())
 
     def handle_text(
         self, text: str, *, message_id: int | None = None, reply_to: int | None = None

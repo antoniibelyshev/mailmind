@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from email.utils import parseaddr
 from typing import Protocol
 
@@ -16,9 +17,43 @@ from .triage import is_vip
 DIGEST_SECTION_LIMIT = 10
 DIGEST_KEY = "last_digest_date"
 
+# Quick actions under each single-thread message: code -> (button label, handler).
+# Add a handler and a row in ACTIONS to offer another button.
+CALLBACK_PREFIX = "a"
+
+
+def _act_done(conn: sqlite3.Connection, settings: Settings, mail_id: str, now: datetime) -> str:
+    return "Thread not found" if "error" in state.mark_done(conn, mail_id) else "✓ Done"
+
+
+def _act_remind(conn: sqlite3.Connection, settings: Settings, mail_id: str, now: datetime) -> str:
+    hours = settings.remind_later_hours
+    res = state.snooze(conn, mail_id, (now + timedelta(hours=hours)).isoformat())
+    return "Thread not found" if "error" in res else f"⏰ Reminded in {hours:g}h"
+
+
+ACTIONS: dict[str, tuple[str, Callable[[sqlite3.Connection, Settings, str, datetime], str]]] = {
+    "d": ("✓ Done", _act_done),
+    "r": ("⏰ Remind later", _act_remind),
+}
+
+
+def action_keyboard(chat_thread_id: int) -> dict:
+    """Inline keyboard for a chat thread; callback data 'a:<code>:<chat thread id>' is short."""
+    return {
+        "inline_keyboard": [
+            [
+                {"text": label, "callback_data": f"{CALLBACK_PREFIX}:{code}:{chat_thread_id}"}
+                for code, (label, _) in ACTIONS.items()
+            ]
+        ]
+    }
+
 
 class Sender(Protocol):
-    def send_message(self, chat_id: int | str, html_text: str) -> list[int] | None: ...
+    def send_message(
+        self, chat_id: int | str, html_text: str, *, reply_markup: dict | None = None
+    ) -> list[int] | None: ...
 
 
 def in_quiet_hours(spec: str | None, now: datetime) -> bool:
@@ -87,19 +122,22 @@ def _mark_notified(conn: sqlite3.Connection, ids: list[str], ts: int) -> None:
         conn.executemany("UPDATE threads SET notified_at = ? WHERE id = ?", [(ts, i) for i in ids])
 
 
-def _new_chat_thread(
-    conn: sqlite3.Connection, kind: str, context: dict, message_ids: list[int], ts: int
-) -> None:
-    """Record a chat thread for sent messages, so a reply to any of them routes to it."""
+def _new_chat_thread(conn: sqlite3.Connection, kind: str, context: dict, ts: int) -> int:
+    """Record a chat thread, so a reply to any of its messages routes to it."""
     with conn:
         cur = conn.execute(
             "INSERT INTO chat_threads (kind, context_json, history_json, created_at, "
             "last_active_at) VALUES (?, ?, '[]', ?, ?)",
             (kind, json.dumps(context), ts, ts),
         )
+    return int(cur.lastrowid or 0)
+
+
+def _record_messages(conn: sqlite3.Connection, chat_thread_id: int, message_ids: list[int]) -> None:
+    with conn:
         conn.executemany(
             "INSERT OR REPLACE INTO chat_messages (message_id, thread_id) VALUES (?, ?)",
-            [(m, cur.lastrowid) for m in message_ids if isinstance(m, int)],
+            [(m, chat_thread_id) for m in message_ids if isinstance(m, int)],
         )
 
 
@@ -112,13 +150,20 @@ def _send_thread(
     rows: list[sqlite3.Row],
     ts: int,
 ) -> None:
-    """Send one message that opens its own chat thread about `rows` (mail threads)."""
+    """Send one message that opens its own chat thread about `rows` (mail threads).
+
+    A message about a single mail thread carries the quick-action buttons.
+    """
     if len(rows) == 1:
         context: dict = {"mail_thread_id": rows[0]["id"], "subject": rows[0]["subject"] or ""}
     else:
         context = {"mail_thread_ids": [r["id"] for r in rows]}
-    ids = client.send_message(chat_id, text)
-    _new_chat_thread(conn, kind, context, list(ids or []), ts)
+    chat_thread_id = _new_chat_thread(conn, kind, context, ts)
+    if len(rows) == 1:
+        ids = client.send_message(chat_id, text, reply_markup=action_keyboard(chat_thread_id))
+    else:
+        ids = client.send_message(chat_id, text)
+    _record_messages(conn, chat_thread_id, list(ids or []))
 
 
 def send_alerts(

@@ -128,7 +128,7 @@ def test_failed_send_leaves_thread_unnotified(conn):
     add_thread(conn, "a", priority=5)
 
     class Boom:
-        def send_message(self, *a):
+        def send_message(self, *a, **kw):
             raise RuntimeError("net")
 
     with pytest.raises(RuntimeError):
@@ -188,3 +188,25 @@ def test_digest_items_are_threads_and_extras_are_summarised(conn, sender):
 def test_on_demand_digest_does_not_consume_the_daily_one(conn, sender):
     notify.send_digest(conn, Settings(), sender, "9", NOW)
     assert notify.send_digest_if_due(conn, Settings(), sender, "9", NOW)
+
+
+def _callbacks(kwargs):
+    kb = kwargs["reply_markup"]["inline_keyboard"][0]
+    return [b["callback_data"] for b in kb]
+
+
+def test_alert_and_digest_items_get_buttons_but_combined_messages_do_not(conn, sender):
+    for i in range(4):
+        add_thread(conn, f"t{i}", priority=5)
+    notify.send_alerts(conn, Settings(notify_max_alerts_per_run=2), sender, "9", NOW)
+    assert [("reply_markup" in k) for k in sender.kwargs] == [True, True, False]
+    data = _callbacks(sender.kwargs[0])
+    assert len(data) == 2 and all(len(d.encode()) <= 64 for d in data)
+    labels = [b["text"] for b in sender.kwargs[0]["reply_markup"]["inline_keyboard"][0]]
+    assert "Done" in labels[0] and "Remind later" in labels[1]
+
+    sender.sent.clear()
+    sender.kwargs.clear()
+    notify.send_digest(conn, Settings(digest_max_items=2), sender, "9", NOW)
+    # header, 2 items with buttons, one "N more" without
+    assert [("reply_markup" in k) for k in sender.kwargs] == [False, True, True, False]
