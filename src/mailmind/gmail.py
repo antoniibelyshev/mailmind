@@ -35,6 +35,7 @@ class AuthError(Exception):
 
 def load_credentials(credentials_path: Path, token_path: Path, interactive: bool):
     """Load cached token (refreshing it), or run the installed-app flow if `interactive`."""
+    from google.auth.exceptions import RefreshError
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
 
@@ -43,8 +44,16 @@ def load_credentials(credentials_path: Path, token_path: Path, interactive: bool
         creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
     if creds and creds.valid:
         return creds
+    refreshed = False
     if creds and creds.expired and creds.refresh_token:
-        creds.refresh(Request())
+        try:
+            creds.refresh(Request())
+            refreshed = True
+        except RefreshError:
+            if not interactive:
+                raise
+    if refreshed:
+        pass
     elif interactive:
         from google_auth_oauthlib.flow import InstalledAppFlow
 

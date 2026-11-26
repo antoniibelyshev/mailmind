@@ -321,8 +321,10 @@ def _chat_system(system: str, tools: list[dict[str, Any]]) -> str:
         indent=2,
     )
     return (
-        f"{system}\n\nYou can use these tools (you cannot run them yourself; request them):\n"
-        f"{specs}\n\n"
+        f"{system}\n\nThese tools are available ONLY through the `tool_calls` field of your "
+        "JSON reply. You have no native tools: never call them directly (a direct call fails "
+        'with "No such tool available"). To use one, list it in `tool_calls`; the results '
+        f"come back in the next transcript.\n{specs}\n\n"
         "The conversation is given as a transcript. Reply with JSON: to use tools, put the calls "
         "in `tool_calls` (name and input matching the tool's input_schema) and answer null; once "
         "you have what you need, put the final reply in `answer` and tool_calls []."
