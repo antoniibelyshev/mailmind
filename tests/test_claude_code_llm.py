@@ -183,3 +183,16 @@ def test_error_excerpts_are_truncated_and_actionable():
         llm(Fake(ProcResult(2, "not json", "bad\nmodel"))).complete_json(
             model="m", system="s", user="u", tool_name="t", schema={}
         )
+
+
+def test_chat_contract_tools_only_via_tool_calls_field():
+    fake = Fake(envelope(structured_output={"answer": "ok", "tool_calls": []}))
+    llm(fake).chat(model="m", system="sys", messages=[], tools=TOOLS)
+    argv, _, _ = fake.calls[0]
+    assert argv[argv.index("--tools") + 1] == ""
+    system = argv[argv.index("--system-prompt") + 1]
+    assert "ONLY through the `tool_calls` field" in system
+    assert "never call them directly" in system
+    assert '"name": "search"' in system
+    schema = json.loads(argv[argv.index("--json-schema") + 1])
+    assert {"answer", "tool_calls"} <= set(schema["properties"])
