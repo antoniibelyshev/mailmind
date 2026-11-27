@@ -16,7 +16,15 @@ The default LLM is a scripted fake that answers from the fixture labels, and onl
 reach it as candidates, so candidate recall is what is measured. `--real` uses make_llm (a real
 Claude call per candidate pair: for an owner-run measurement, never from a worker).
 
-    uv run python scripts/eval_linking.py [--real] [--json] [--fixtures PATH]
+`--triage` (experiment 004) replays each case through `triage.triage_pending` with
+`[links] llm_candidates` on: the earlier thread is an open, already-triaged item, the later
+thread is triaged, and the triage call may name the earlier one in `settles`. Candidate recall
+is then reported per source (labels: found by find_candidates before triage; llm: named by the
+triage call; both; combined = either) plus the negatives the LLM named. The fake for this mode
+(`FixtureTriageLLM`) names exactly the labelled earlier thread when it is listed; `--real`
+costs one triage call per case plus one verdict call per uncached candidate pair.
+
+    uv run python scripts/eval_linking.py [--triage] [--real] [--json] [--fixtures PATH ...]
 """
 
 from __future__ import annotations
@@ -26,10 +34,10 @@ import json
 import sqlite3
 import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from mailmind import db, links
+from mailmind import db, links, triage
 from mailmind.config import Settings
 from mailmind.sync import upsert_message
 
@@ -65,6 +73,30 @@ class FixtureLLM:
         }
 
 
+class FixtureTriageLLM(FixtureLLM):
+    """FixtureLLM that also answers triage calls: a valid triage result whose `settles` names
+    the labelled earlier thread when the case resolves and that thread is in <open_items>."""
+
+    def complete_json(self, **kw):
+        if kw["tool_name"] != triage.TOOL_NAME:
+            return super().complete_json(**kw)
+        self.calls += 1
+        e = self.case["earlier"]["thread_id"]
+        listed = "<open_items>" in kw["user"] and f"\n{e} | " in kw["user"]
+        out = {
+            "category": "fyi",
+            "priority": 2,
+            "summary": self.case["later"]["subject"],
+            "needs_reply": False,
+            "needs_action": False,
+            "action": None,
+            "state": "replayed fixture",
+        }
+        if "settles" in kw["schema"]["properties"]:
+            out["settles"] = [e] if listed and self.case["resolves"] else []
+        return out
+
+
 @dataclass
 class CaseResult:
     id: str
@@ -76,11 +108,14 @@ class CaseResult:
     would_close: bool = False
     closed: bool = False
     llm_calls: int = 0
+    labels: bool = False  # found by find_candidates (before triage, in --triage mode)
+    llm: bool = False  # named by the triage call (--triage mode)
 
 
 @dataclass
 class Report:
     results: list[CaseResult] = field(default_factory=list)
+    triage: bool = False
 
     def _of(self, kind: str) -> list[CaseResult]:
         return [r for r in self.results if r.kind == kind]
@@ -91,7 +126,7 @@ class Report:
         def rate(n: int, d: int) -> float:
             return round(n / d, 3) if d else 0.0
 
-        return {
+        out = {
             "positives": len(pos),
             "negatives": len(neg),
             "candidate_recall": rate(sum(r.candidate for r in pos), len(pos)),
@@ -105,6 +140,16 @@ class Report:
             "false_closes": sum(r.would_close or r.closed for r in neg),
             "llm_calls": sum(r.llm_calls for r in self.results),
         }
+        if self.triage:
+            out["recall_by_source"] = {
+                "labels": rate(sum(r.labels for r in pos), len(pos)),
+                "llm": rate(sum(r.llm for r in pos), len(pos)),
+                "both": rate(sum(r.labels and r.llm for r in pos), len(pos)),
+                "combined": rate(sum(r.labels or r.llm for r in pos), len(pos)),
+            }
+            out["negatives_llm_admitted"] = sum(r.llm for r in neg)
+            out["negatives_llm_only"] = sum(r.llm and not r.labels for r in neg)
+        return out
 
 
 def load_cases(path: Path = FIXTURES) -> tuple[str, list[dict]]:
@@ -141,13 +186,24 @@ def _load_case(conn: sqlite3.Connection, owner: str, case: dict) -> None:
             )
 
 
-def run_case(case: dict, llm, settings: Settings, workdir: Path) -> CaseResult:
+def run_case(
+    case: dict, llm, settings: Settings, workdir: Path, triage_mode: bool = False
+) -> CaseResult:
     e, late = case["earlier"]["thread_id"], case["later"]["thread_id"]
     if case["earlier"]["subject"] == case["later"]["subject"]:
         raise ValueError(f"case {case['id']}: both threads have the same subject")
     conn = db.connect(workdir / f"{case['id']}.db")
     try:
         _load_case(conn, OWNER_DEFAULT, case)
+        if triage_mode:  # earlier: an open item triaged before; later: the new mail to triage
+            with conn:
+                conn.execute(
+                    "UPDATE threads SET triaged_at = ?, links_checked_at = ? WHERE id = ?",
+                    (BASE_TS, BASE_TS, e),
+                )
+                conn.execute(
+                    "UPDATE threads SET category = NULL, triaged_at = NULL WHERE id = ?", (late,)
+                )
         # same order as refresh_links: content-label stored mail, then re-label the thread
         links.backfill_content_labels(conn, settings.link_shared_domains)
         links.label_thread(conn, late, settings.link_shared_domains)
@@ -156,11 +212,18 @@ def run_case(case: dict, llm, settings: Settings, workdir: Path) -> CaseResult:
         )
         res = CaseResult(case["id"], case["kind"], case.get("scenario", ""))
         mine = [c for c in cands if c.thread_id == e]
-        res.candidate = bool(mine)
+        res.candidate = res.labels = bool(mine)
         if mine:
             same = any(k in links.SENDER_KINDS for k, _ in mine[0].shared)
             res.admitted_by = "same-sender" if same else "cross-sender"
-        links.refresh_links(conn, llm, settings, late)
+        if triage_mode:
+            run = triage.triage_pending(conn, llm, settings)
+            res.llm = e in run.named.get(late, ())
+            res.candidate = res.labels or res.llm
+            if res.llm and not res.labels:
+                res.admitted_by = "llm"
+        else:
+            links.refresh_links(conn, llm, settings, late)
         res.llm_calls = getattr(llm, "calls", 0)
         row = conn.execute(
             "SELECT verdict FROM thread_links WHERE thread_id = ? AND linked_thread_id = ?",
@@ -175,13 +238,19 @@ def run_case(case: dict, llm, settings: Settings, workdir: Path) -> CaseResult:
         conn.close()
 
 
-def run_eval(llm_factory, cases: list[dict], settings: Settings | None = None) -> Report:
-    """`llm_factory(case)` returns the LLM for one case (a fresh fake, or the shared real one)."""
+def run_eval(
+    llm_factory, cases: list[dict], settings: Settings | None = None, triage_mode: bool = False
+) -> Report:
+    """`llm_factory(case)` returns the LLM for one case (a fresh fake, or the shared real one).
+    `triage_mode`: replay through triage with `[links] llm_candidates` on (see module doc)."""
     settings = settings or Settings()
-    report = Report()
+    if triage_mode:
+        settings = replace(settings, link_llm_candidates=True)
+    report = Report(triage=triage_mode)
     with tempfile.TemporaryDirectory(prefix="eval-linking-") as tmp:
         for case in cases:
-            report.results.append(run_case(case, llm_factory(case), settings, Path(tmp)))
+            llm = llm_factory(case)
+            report.results.append(run_case(case, llm, settings, Path(tmp), triage_mode))
     return report
 
 
@@ -206,29 +275,53 @@ def format_report(report: Report) -> str:
     lines += ["", "negatives reaching the LLM (admitting rule):"]
     reached = [r for r in report._of("negative") if r.candidate]
     lines += [f"  {r.id} {r.admitted_by} {r.scenario}" for r in reached] or ["  none"]
+    if report.triage:
+        src = s["recall_by_source"]
+        lines += [
+            "",
+            f"recall by source : labels {src['labels']:.1%}, llm {src['llm']:.1%}, "
+            f"both {src['both']:.1%}, combined {src['combined']:.1%}",
+            f"LLM-admitted negatives: {s['negatives_llm_admitted']} "
+            f"(llm only {s['negatives_llm_only']})",
+        ]
     return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--fixtures", type=Path, default=FIXTURES)
+    p.add_argument(
+        "--fixtures", type=Path, action="append", help="fixture file (repeatable; default: cases)"
+    )
     p.add_argument("--json", action="store_true", help="print the summary as JSON")
     p.add_argument(
         "--real", action="store_true", help="use the real LLM (make_llm): one call per candidate"
     )
+    p.add_argument(
+        "--triage",
+        action="store_true",
+        help="replay through triage with [links] llm_candidates on (experiment 004)",
+    )
     args = p.parse_args(argv)
+    paths = args.fixtures or [FIXTURES]
     settings = Settings()
-    _, cases = load_cases(args.fixtures)
     if args.real:
         from mailmind.config import load_settings
         from mailmind.llm import make_llm
 
         settings = load_settings()
         real = make_llm(settings)
-        report = run_eval(lambda case: real, cases, settings)
+        factory = lambda case: real  # noqa: E731
     else:
-        report = run_eval(FixtureLLM, cases, settings)
-    print(json.dumps(report.summary(), indent=1) if args.json else format_report(report))
+        factory = FixtureTriageLLM if args.triage else FixtureLLM
+    reports = {}
+    for path in paths:
+        _, cases = load_cases(path)
+        reports[path.name] = run_eval(factory, cases, settings, args.triage)
+    if args.json:
+        out = {n: r.summary() for n, r in reports.items()}
+        print(json.dumps(out[paths[0].name] if len(paths) == 1 else out, indent=1))
+    else:
+        print("\n\n".join(f"== {n}\n{format_report(r)}" for n, r in reports.items()))
     return 0
 
 

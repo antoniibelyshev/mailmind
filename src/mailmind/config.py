@@ -80,6 +80,7 @@ EXAMPLE_CONFIG = """\
 # window_days = 90       # only link threads whose latest mail is this close in time
 # max_candidates = 5     # candidate threads checked per triaged thread (0 turns linking off)
 # shared_domains = ["mycorp-mail.com"]  # added to the built-in free-mail/ATS/bulk-mail list
+# llm_candidates = false  # experiment: triage also names which open request a new mail settles
 
 [mcp]
 # Extra capabilities for `mailmind mcp` (the read-only base is always on). `--allow` replaces this.
@@ -124,6 +125,7 @@ class Settings:
     link_window_days: int = 90
     link_max_candidates: int = 5
     link_shared_domains: tuple[str, ...] = DEFAULT_SHARED_DOMAINS
+    link_llm_candidates: bool = False
     env_file: Path = field(default_factory=lambda: DEFAULT_CONFIG_PATH.expanduser().parent / "env")
 
     @property
@@ -284,6 +286,9 @@ def load_settings(
         raise ValueError(f"invalid [links] window_days {window_days!r}, expected >= 1")
     if max_candidates < 0:
         raise ValueError(f"invalid [links] max_candidates {max_candidates!r}, expected >= 0")
+    llm_candidates = links.get("llm_candidates", defaults.link_llm_candidates)
+    if not isinstance(llm_candidates, bool):
+        raise ValueError(f"invalid [links] llm_candidates {llm_candidates!r}, expected true/false")
     extra_shared = links.get("shared_domains", ())
     if isinstance(extra_shared, str):
         extra_shared = [extra_shared]
@@ -313,5 +318,6 @@ def load_settings(
         link_max_candidates=max_candidates,
         link_shared_domains=DEFAULT_SHARED_DOMAINS
         + tuple(str(d).strip().lower().lstrip("@") for d in extra_shared if str(d).strip()),
+        link_llm_candidates=llm_candidates,
         env_file=env_file,
     )

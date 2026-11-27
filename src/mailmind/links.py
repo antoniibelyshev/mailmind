@@ -18,7 +18,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from email.utils import getaddresses, parseaddr
 from typing import TYPE_CHECKING, Any
@@ -859,6 +859,7 @@ class Candidate:
     thread_id: str
     score: int
     shared: tuple[tuple[str, str], ...]
+    source: str = "labels"  # 'labels' | 'llm' (named by triage) | 'both'
 
 
 def find_candidates(
@@ -866,6 +867,7 @@ def find_candidates(
     thread_id: str,
     window_days: int = DEFAULT_WINDOW_DAYS,
     limit: int = DEFAULT_MAX_CANDIDATES,
+    named: Iterable[str] = (),
 ) -> list[Candidate]:
     """Other threads that may be about the same matter as `thread_id`, strongest first.
 
@@ -876,6 +878,11 @@ def find_candidates(
     our In-Reply-To/References, or one of its messages quoted in ours) or scoring >=
     CONTENT_MIN_SCORE. Threads triaged as noise are never candidates (newsletters are not
     follow-ups).
+
+    `named`: thread ids the triage call said this mail settles (`[links] llm_candidates`,
+    already validated against the open items it was shown). They become candidates too, tagged
+    source 'llm' ('both' when the labels found them as well); at most `limit` llm-only ones
+    are added after the label candidates. The per-pair verdict still decides.
     """
     if limit < 1:
         return []
@@ -918,7 +925,24 @@ def find_candidates(
                 continue
         cands.append(Candidate(tid, sender + content, tuple(sorted(labels))))
     cands.sort(key=lambda c: (-c.score, -last[c.thread_id], c.thread_id))
-    return cands[:limit]
+    cands = cands[:limit]
+    named_ids = [t for t in dict.fromkeys(named) if t != thread_id]
+    if not named_ids:
+        return cands
+    wanted = set(named_ids)
+    cands = [replace(c, source="both") if c.thread_id in wanted else c for c in cands]
+    found = {c.thread_id for c in cands}
+    marks = ",".join("?" * len(named_ids))
+    valid = {
+        r[0]
+        for r in conn.execute(
+            f"SELECT id FROM threads WHERE id IN ({marks}) "
+            "AND (category IS NULL OR category != 'noise')",
+            named_ids,
+        )
+    }
+    extra = [t for t in named_ids if t in valid and t not in found][:limit]
+    return cands + [Candidate(t, 0, (), "llm") for t in extra]
 
 
 # --- assessment ---------------------------------------------------------------------------
@@ -1060,9 +1084,15 @@ class LinkRun:
 
 
 def refresh_links(
-    conn: sqlite3.Connection, llm: LLM, settings: Settings, thread_id: str
+    conn: sqlite3.Connection,
+    llm: LLM,
+    settings: Settings,
+    thread_id: str,
+    named: Iterable[str] = (),
 ) -> LinkRun:
     """Re-label `thread_id`, then assess each uncached candidate in its own LLM call.
+
+    `named`: thread ids the triage call named as settled by this mail (see find_candidates).
 
     LLM failures are logged and leave the pair unassessed (unlinked); `links_checked_at` stays
     NULL so the next triage pass retries. Never raises LLMError.
@@ -1071,7 +1101,7 @@ def refresh_links(
     backfill_content_labels(conn, settings.link_shared_domains)  # earlier mail, new mail
     label_thread(conn, thread_id, settings.link_shared_domains)
     for cand in find_candidates(
-        conn, thread_id, settings.link_window_days, settings.link_max_candidates
+        conn, thread_id, settings.link_window_days, settings.link_max_candidates, named
     ):
         if cached_verdict(conn, thread_id, cand.thread_id) is not None:
             continue
