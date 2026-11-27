@@ -142,6 +142,8 @@ def run_case(case: dict, llm, settings: Settings, workdir: Path) -> CaseResult:
     conn = db.connect(workdir / f"{case['id']}.db")
     try:
         _load_case(conn, OWNER_DEFAULT, case)
+        # same order as refresh_links: content-label stored mail, then re-label the thread
+        links.backfill_content_labels(conn, settings.link_shared_domains)
         links.label_thread(conn, late, settings.link_shared_domains)
         cands = links.find_candidates(
             conn, late, settings.link_window_days, settings.link_max_candidates
