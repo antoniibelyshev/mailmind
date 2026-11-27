@@ -68,3 +68,54 @@ def test_connect_tightens_preexisting_dir(tmp_path):
     d.chmod(0o755)
     db.connect(d / "m.db").close()
     assert d.stat().st_mode & 0o777 == 0o700
+
+
+def test_migration_6_on_populated_v5_db_backfills_labels_and_supports_grouping():
+    from mailmind import links
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE schema_version (version INTEGER PRIMARY KEY)")
+    for version, script in enumerate(db.MIGRATIONS[:5], start=1):
+        conn.executescript("BEGIN;" + script)
+        conn.execute("INSERT INTO schema_version VALUES (?)", (version,))
+    conn.execute("INSERT INTO threads (id, last_message_at) VALUES ('old', 1700000000)")
+    conn.execute("INSERT INTO threads (id, last_message_at) VALUES ('new', 1700100000)")
+    conn.execute("INSERT INTO threads (id, last_message_at) VALUES ('mine', 1700200000)")
+    conn.executemany(
+        "INSERT INTO messages (id, thread_id, from_addr, label_ids) VALUES (?, ?, ?, ?)",
+        [
+            ("m1", "old", "Acme Recruiting <jobs@mail.acme.com>", "INBOX"),
+            ("m2", "new", "Acme Recruiting <hr@acme.com>", "INBOX"),
+            ("m3", "mine", "Me <me@acme.com>", "SENT"),
+        ],
+    )
+    conn.commit()
+    assert db.schema_version(conn) == 5
+
+    assert db.migrate(conn) == len(db.MIGRATIONS)
+
+    labels = {
+        (r[0], r[1], r[2])
+        for r in conn.execute("SELECT message_id, kind, value FROM message_labels")
+    }
+    assert labels == {
+        ("m1", "addr", "jobs@mail.acme.com"),
+        ("m1", "domain", "acme.com"),
+        ("m1", "name", "acme"),
+        ("m2", "addr", "hr@acme.com"),
+        ("m2", "domain", "acme.com"),
+        ("m2", "name", "acme"),
+    }  # the owner's SENT message gets no labels
+    # Existing threads all start canonical (no grouping yet).
+    assert (
+        conn.execute("SELECT COUNT(*) FROM threads WHERE canonical_id IS NOT NULL").fetchone()[0]
+        == 0
+    )
+
+    # The backfilled labels drive candidate search, and grouping picks the newest thread.
+    assert [c.thread_id for c in links.find_candidates(conn, "old")] == ["new"]
+    links.store_verdict(conn, "old", "new", "related", 0.9, "follow-up")
+    assert links.regroup(conn, "old") == ("new", ["new", "old"])
+    assert links.canonical_of(conn, "old") == "new"
+    assert links.members_of(conn, "old") == ["new", "old"]
+    assert links.canonical_of(conn, "mine") == "mine"
