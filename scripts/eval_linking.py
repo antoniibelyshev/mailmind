@@ -24,13 +24,22 @@ triage call; both; combined = either) plus the negatives the LLM named. The fake
 (`FixtureTriageLLM`) names exactly the labelled earlier thread when it is listed; `--real`
 costs one triage call per case plus one verdict call per uncached candidate pair.
 
-    uv run python scripts/eval_linking.py [--triage] [--real] [--json] [--fixtures PATH ...]
+`--distractors` (with `--triage`) makes the measurement realistic: each case runs in a DB that
+also holds the earlier threads of every other case of the set, so the triage call lists them
+all (open needs_action/needs_reply ones, shuffled with a fixed seed, capped at 40 as in
+production) and may name the wrong one. Still one triage call per case. Wrong-target picks
+(the model names a different case's earlier thread) are reported and, added to the
+LLM-admitted negatives, form `llm_admitted_incl_wrong_target`.
+
+    uv run python scripts/eval_linking.py [--triage [--distractors]] [--real] [--json]
+        [--fixtures PATH ...]
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import random
 import sqlite3
 import sys
 import tempfile
@@ -46,6 +55,24 @@ BASE_TS = 1_800_000_000  # fixed "now" (seconds): runs are deterministic
 DAY_MS = 86_400_000
 CLOSABLE = ("needs-action", "needs-reply")  # categories an auto-close may touch (see design note)
 OWNER_DEFAULT = "me@example.org"
+DISTRACTOR_SEED = 41  # fixed: the shuffled open-item order is reproducible
+
+
+def shuffled_open_items(seed: int = DISTRACTOR_SEED):
+    """A `triage.open_items` replacement: the same eligible items, shuffled with a fixed seed
+    (not newest first) and then capped at triage.MAX_OPEN_ITEMS as in production."""
+    real, cap = triage.open_items, triage.MAX_OPEN_ITEMS
+
+    def open_items(conn, exclude, ref_ts, now=None):
+        triage.MAX_OPEN_ITEMS = 10**9  # take every eligible item, cap after shuffling
+        try:
+            items = real(conn, exclude, ref_ts, now)
+        finally:
+            triage.MAX_OPEN_ITEMS = cap
+        random.Random(seed).shuffle(items)
+        return items[:cap]
+
+    return open_items
 
 
 class FixtureLLM:
@@ -110,12 +137,14 @@ class CaseResult:
     llm_calls: int = 0
     labels: bool = False  # found by find_candidates (before triage, in --triage mode)
     llm: bool = False  # named by the triage call (--triage mode)
+    wrong_targets: int = 0  # other cases' earlier threads the triage call named (--distractors)
 
 
 @dataclass
 class Report:
     results: list[CaseResult] = field(default_factory=list)
     triage: bool = False
+    distractors: bool = False
 
     def _of(self, kind: str) -> list[CaseResult]:
         return [r for r in self.results if r.kind == kind]
@@ -149,6 +178,10 @@ class Report:
             }
             out["negatives_llm_admitted"] = sum(r.llm for r in neg)
             out["negatives_llm_only"] = sum(r.llm and not r.labels for r in neg)
+        if self.distractors:
+            wrong = sum(r.wrong_targets for r in self.results)
+            out["wrong_target_picks"] = wrong
+            out["llm_admitted_incl_wrong_target"] = out["negatives_llm_admitted"] + wrong
         return out
 
 
@@ -157,8 +190,10 @@ def load_cases(path: Path = FIXTURES) -> tuple[str, list[dict]]:
     return data.get("owner", OWNER_DEFAULT), data["cases"]
 
 
-def _load_case(conn: sqlite3.Connection, owner: str, case: dict) -> None:
-    for side in ("earlier", "later"):
+def _load_case(
+    conn: sqlite3.Connection, owner: str, case: dict, sides: tuple[str, ...] = ("earlier", "later")
+) -> None:
+    for side in sides:
         m = case[side]
         with conn:
             upsert_message(
@@ -187,20 +222,34 @@ def _load_case(conn: sqlite3.Connection, owner: str, case: dict) -> None:
 
 
 def run_case(
-    case: dict, llm, settings: Settings, workdir: Path, triage_mode: bool = False
+    case: dict,
+    llm,
+    settings: Settings,
+    workdir: Path,
+    triage_mode: bool = False,
+    others: list[dict] | None = None,
 ) -> CaseResult:
+    """`others` (--distractors): the other cases of the set; their earlier threads are loaded
+    as open, triaged items next to this case's, and the triage call lists them all."""
     e, late = case["earlier"]["thread_id"], case["later"]["thread_id"]
     if case["earlier"]["subject"] == case["later"]["subject"]:
         raise ValueError(f"case {case['id']}: both threads have the same subject")
     conn = db.connect(workdir / f"{case['id']}.db")
     try:
         _load_case(conn, OWNER_DEFAULT, case)
+        for other in others or ():
+            _load_case(conn, OWNER_DEFAULT, other, ("earlier",))
         if triage_mode:  # earlier: an open item triaged before; later: the new mail to triage
             with conn:
                 conn.execute(
                     "UPDATE threads SET triaged_at = ?, links_checked_at = ? WHERE id = ?",
                     (BASE_TS, BASE_TS, e),
                 )
+                for other in others or ():
+                    conn.execute(
+                        "UPDATE threads SET triaged_at = ?, links_checked_at = ? WHERE id = ?",
+                        (BASE_TS, BASE_TS, other["earlier"]["thread_id"]),
+                    )
                 conn.execute(
                     "UPDATE threads SET category = NULL, triaged_at = NULL WHERE id = ?", (late,)
                 )
@@ -217,8 +266,18 @@ def run_case(
             same = any(k in links.SENDER_KINDS for k, _ in mine[0].shared)
             res.admitted_by = "same-sender" if same else "cross-sender"
         if triage_mode:
-            run = triage.triage_pending(conn, llm, settings)
-            res.llm = e in run.named.get(late, ())
+            if others is None:
+                run = triage.triage_pending(conn, llm, settings)
+            else:
+                real_open_items = triage.open_items
+                triage.open_items = shuffled_open_items()
+                try:
+                    run = triage.triage_pending(conn, llm, settings)
+                finally:
+                    triage.open_items = real_open_items
+            named = run.named.get(late, ())
+            res.llm = e in named
+            res.wrong_targets = sum(n != e for n in named)
             res.candidate = res.labels or res.llm
             if res.llm and not res.labels:
                 res.admitted_by = "llm"
@@ -239,18 +298,27 @@ def run_case(
 
 
 def run_eval(
-    llm_factory, cases: list[dict], settings: Settings | None = None, triage_mode: bool = False
+    llm_factory,
+    cases: list[dict],
+    settings: Settings | None = None,
+    triage_mode: bool = False,
+    distractors: bool = False,
 ) -> Report:
     """`llm_factory(case)` returns the LLM for one case (a fresh fake, or the shared real one).
-    `triage_mode`: replay through triage with `[links] llm_candidates` on (see module doc)."""
+    `triage_mode`: replay through triage with `[links] llm_candidates` on (see module doc).
+    `distractors` (needs triage_mode): list the other cases' earlier threads in each triage call.
+    """
+    if distractors and not triage_mode:
+        raise ValueError("distractors need triage_mode")
     settings = settings or Settings()
     if triage_mode:
         settings = replace(settings, link_llm_candidates=True)
-    report = Report(triage=triage_mode)
+    report = Report(triage=triage_mode, distractors=distractors)
     with tempfile.TemporaryDirectory(prefix="eval-linking-") as tmp:
         for case in cases:
             llm = llm_factory(case)
-            report.results.append(run_case(case, llm, settings, Path(tmp), triage_mode))
+            others = [c for c in cases if c is not case] if distractors else None
+            report.results.append(run_case(case, llm, settings, Path(tmp), triage_mode, others))
     return report
 
 
@@ -284,6 +352,11 @@ def format_report(report: Report) -> str:
             f"LLM-admitted negatives: {s['negatives_llm_admitted']} "
             f"(llm only {s['negatives_llm_only']})",
         ]
+        if report.distractors:
+            lines.append(
+                f"wrong-target picks    : {s['wrong_target_picks']} "
+                f"(LLM-admitted incl. wrong-target {s['llm_admitted_incl_wrong_target']})"
+            )
     return "\n".join(lines)
 
 
@@ -301,7 +374,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="replay through triage with [links] llm_candidates on (experiment 004)",
     )
+    p.add_argument(
+        "--distractors",
+        action="store_true",
+        help="with --triage: list every case's earlier thread of the set in each triage call",
+    )
     args = p.parse_args(argv)
+    if args.distractors and not args.triage:
+        p.error("--distractors needs --triage")
     paths = args.fixtures or [FIXTURES]
     settings = Settings()
     if args.real:
@@ -316,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
     reports = {}
     for path in paths:
         _, cases = load_cases(path)
-        reports[path.name] = run_eval(factory, cases, settings, args.triage)
+        reports[path.name] = run_eval(factory, cases, settings, args.triage, args.distractors)
     if args.json:
         out = {n: r.summary() for n, r in reports.items()}
         print(json.dumps(out[paths[0].name] if len(paths) == 1 else out, indent=1))

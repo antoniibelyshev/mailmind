@@ -150,3 +150,87 @@ def test_main_triage_json_over_several_fixture_files(capsys):
     out = json.loads(capsys.readouterr().out)
     assert set(out) == {"heldout.json", "heldout2.json"}
     assert "recall_by_source" in out["heldout2.json"]
+
+
+def _listed_ids(user: str) -> list[str]:
+    block = user.split("<open_items>\n")[1].split("\n</open_items>")[0]
+    return [line.split(" | ")[0] for line in block.splitlines()]
+
+
+class Recording(ev.FixtureTriageLLM):
+    prompts: list = []
+
+    def complete_json(self, **kw):
+        if kw["tool_name"] == ev.triage.TOOL_NAME:
+            self.prompts.append((self.case, kw["user"]))
+        return super().complete_json(**kw)
+
+
+def _distractor_lists(cases, tmp_path):
+    Recording.prompts = []
+    settings = ev.replace(ev.Settings(), link_llm_candidates=True)
+    for case in cases:
+        others = [c for c in cases if c is not case]
+        ev.run_case(case, Recording(case), settings, tmp_path, True, others)
+    return [(c, _listed_ids(u)) for c, u in Recording.prompts]
+
+
+def test_distractors_list_own_and_other_earlier_threads(tmp_path):
+    _, held2 = ev.load_cases(HELD2)
+    lists = _distractor_lists(held2, tmp_path)
+    assert len(lists) == len(held2)  # one triage call per case
+    earlier = {c["earlier"]["thread_id"]: c for c in held2}
+    for _case, ids in lists:
+        assert set(ids) <= set(earlier)  # only earlier threads, never a later one
+        assert len(ids) == len(set(ids)) <= 40
+    # own earlier thread is listed unless the labels already merged it (then it is not open)
+    own = sum(c["earlier"]["thread_id"] in ids for c, ids in lists)
+    assert own >= len(held2) // 2
+    assert any(len(ids) > 1 for _, ids in lists)
+
+
+def test_distractor_list_is_capped_and_shuffled_with_fixed_seed(tmp_path, monkeypatch):
+    _, held2 = ev.load_cases(HELD2)
+    first = _distractor_lists(held2, tmp_path / "a")
+    assert max(len(ids) for _, ids in first) > 3
+    assert _distractor_lists(held2, tmp_path / "b") == first  # fixed seed: reproducible
+    assert any(ids != sorted(ids) for _, ids in first)  # not in the production order
+    monkeypatch.setattr(ev.triage, "MAX_OPEN_ITEMS", 3)
+    capped = _distractor_lists(held2, tmp_path / "c")
+    assert max(len(ids) for _, ids in capped) == 3
+    assert ev.triage.MAX_OPEN_ITEMS == 3  # the patched cap is restored, not left huge
+
+
+def test_distractor_run_counts_wrong_target_picks():
+    _, held2 = ev.load_cases(HELD2)
+
+    class NamesAll(ev.FixtureTriageLLM):
+        def complete_json(self, **kw):
+            out = super().complete_json(**kw)
+            if "settles" in out:
+                out["settles"] = _listed_ids(kw["user"])
+            return out
+
+    s = ev.run_eval(NamesAll, held2, triage_mode=True, distractors=True).summary()
+    assert s["wrong_target_picks"] > 0
+    assert (
+        s["llm_admitted_incl_wrong_target"] == s["negatives_llm_admitted"] + s["wrong_target_picks"]
+    )
+    assert s["false_closes"] == 0 and s["closed_rate"] == 0
+    # the well-behaved fake never picks a wrong target
+    ok = ev.run_eval(ev.FixtureTriageLLM, held2, triage_mode=True, distractors=True).summary()
+    assert ok["wrong_target_picks"] == 0 and ok["llm_admitted_incl_wrong_target"] == 0
+    assert ok["recall_by_source"]["combined"] == 1.0
+
+
+def test_distractors_require_triage_mode():
+    with pytest.raises(ValueError):
+        ev.run_eval(ev.FixtureLLM, [], distractors=True)
+    with pytest.raises(SystemExit):
+        ev.main(["--distractors"])
+
+
+def test_main_triage_distractors_json(capsys):
+    assert ev.main(["--triage", "--distractors", "--json", "--fixtures", str(HELD2)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["wrong_target_picks"] == 0 and "llm_admitted_incl_wrong_target" in out
