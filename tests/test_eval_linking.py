@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import re
 import sys
 from pathlib import Path
@@ -99,3 +100,53 @@ def test_original_set_recall_and_cross_sender_negatives_pinned():
     assert s["positives"] == 28 and s["negatives"] == 30
     assert round(s["candidate_recall"] * 28) >= 26
     assert s["negatives_cross_sender"] <= 2
+
+
+HELD2 = ROOT / "tests" / "fixtures" / "linking" / "heldout2.json"
+
+
+def test_triage_mode_reports_recall_per_source():
+    _, held2 = ev.load_cases(HELD2)
+    s = ev.run_eval(ev.FixtureTriageLLM, held2, triage_mode=True).summary()
+    src = s["recall_by_source"]
+    assert set(src) == {"labels", "llm", "both", "combined"}
+    assert src["labels"] < 1 and src["llm"] > 0  # the fake names what the labels missed
+    assert src["combined"] == s["candidate_recall"] == 1.0
+    assert s["negatives_llm_admitted"] == s["negatives_llm_only"] == 0
+    assert s["false_closes"] == 0 and s["closed_rate"] == 0  # never closed directly
+    # labels-only recall matches the plain mode (labels run before triage, unchanged)
+    plain = ev.run_eval(ev.FixtureLLM, held2).summary()
+    assert src["labels"] == plain["candidate_recall"]
+
+
+def test_triage_mode_counts_llm_admitted_negatives(tmp_path):
+    class NamesEverything(ev.FixtureTriageLLM):
+        def complete_json(self, **kw):
+            out = super().complete_json(**kw)
+            if "settles" in out:
+                out["settles"] = [self.case["earlier"]["thread_id"]]
+            return out
+
+    neg = [c for c in NEG if c["earlier"]["category"] in ev.CLOSABLE]
+    report = ev.run_eval(NamesEverything, neg, triage_mode=True)
+    s = report.summary()
+    assert s["negatives_llm_admitted"] > 0 and s["false_links"] == 0  # verdict still decides
+    assert any(r.admitted_by == "llm" for r in report.results)
+    assert "LLM-admitted negatives" in ev.format_report(report)
+
+
+def test_triage_mode_uses_one_triage_call_per_case(tmp_path):
+    case = next(c for c in POS if c["id"] == "p19")  # missed by the labels
+    llm = ev.FixtureTriageLLM(case)
+    settings = ev.replace(ev.Settings(), link_llm_candidates=True)
+    res = ev.run_case(case, llm, settings, tmp_path, triage_mode=True)
+    assert res.llm and not res.labels and res.candidate and res.linked
+    assert res.llm_calls == 2  # one triage call + one verdict for the named pair
+
+
+def test_main_triage_json_over_several_fixture_files(capsys):
+    held = ROOT / "tests" / "fixtures" / "linking" / "heldout.json"
+    assert ev.main(["--triage", "--json", "--fixtures", str(held), "--fixtures", str(HELD2)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert set(out) == {"heldout.json", "heldout2.json"}
+    assert "recall_by_source" in out["heldout2.json"]

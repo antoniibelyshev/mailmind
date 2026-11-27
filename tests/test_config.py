@@ -116,3 +116,16 @@ def test_chat_thread_idle_hours(tmp_path):
     cfg.write_text("[chat]\nthread_idle_hours = 0\n")
     with pytest.raises(ValueError, match="thread_idle_hours"):
         load_settings(cfg, env={})
+
+
+def test_links_llm_candidates_toggle(tmp_path):
+    from mailmind.config import load_settings
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("")
+    assert load_settings(cfg, env={}).link_llm_candidates is False
+    cfg.write_text("[links]\nllm_candidates = true\n")
+    assert load_settings(cfg, env={}).link_llm_candidates is True
+    cfg.write_text('[links]\nllm_candidates = "yes"\n')
+    with pytest.raises(ValueError, match="llm_candidates"):
+        load_settings(cfg, env={})
