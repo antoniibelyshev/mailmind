@@ -143,3 +143,10 @@ their shared content falls short of 4 or is not recognised as a reference at all
    (it adds only reply-shaped negatives that the LLM verdict must reject). The header labels
    only exist for mail synced after the change (no backfill possible without refetching).
 4. To revive: `git cherry-pick 965cc05 7ae2455` (or `c863cb9` then `7ae2455`).
+
+## Landed
+Landed by coordinator decision (task-39, cherry-pick of `965cc05` and `7ae2455`) as the precise
+deterministic base for cross-sender candidates. The experiment missed only the blind
+generalisation threshold; the branch column was reproduced with `scripts/eval_linking.py`
+(original 27/28, held-out 10/11, held-out-2 7/12; cross-sender negatives 0 / 3 / 3). The blind
+generalisation gap is addressed by experiment 004.

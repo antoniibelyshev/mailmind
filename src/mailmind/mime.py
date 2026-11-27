@@ -128,4 +128,8 @@ def parse_message(msg: dict) -> dict:
         "body_text": extract_body(payload),
         "label_ids": ",".join(sorted(msg.get("labelIds") or [])),
         "internal_date": int(msg.get("internalDate") or 0),
+        # reply evidence for cross-sender linking (stored as labels, not as columns)
+        "rfc822_msgid": headers.get("message-id", ""),
+        "in_reply_to": headers.get("in-reply-to", ""),
+        "references": headers.get("references", ""),
     }
