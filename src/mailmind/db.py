@@ -153,6 +153,7 @@ def migrate(conn: sqlite3.Connection) -> int:
 
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(path.parent, 0o700)  # mkdir's mode only applies on creation
     # Private files: pre-create/tighten the DB before WAL so -wal/-shm inherit 0600.
     os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
     os.chmod(path, 0o600)

@@ -60,3 +60,11 @@ def test_attachments_migration_on_existing_database():
     conn.commit()
     assert db.migrate(conn) == len(db.MIGRATIONS)
     assert conn.execute("SELECT attachments FROM messages WHERE id='m'").fetchone()[0] is None
+
+
+def test_connect_tightens_preexisting_dir(tmp_path):
+    d = tmp_path / "data"
+    d.mkdir()
+    d.chmod(0o755)
+    db.connect(d / "m.db").close()
+    assert d.stat().st_mode & 0o777 == 0o700
