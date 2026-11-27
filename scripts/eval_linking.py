@@ -71,6 +71,7 @@ class CaseResult:
     kind: str
     scenario: str
     candidate: bool = False
+    admitted_by: str = ""  # 'same-sender' | 'cross-sender' (which rule made it a candidate)
     linked: bool = False
     would_close: bool = False
     closed: bool = False
@@ -98,6 +99,8 @@ class Report:
             "would_close_rate": rate(sum(r.would_close for r in pos), len(pos)),
             "closed_rate": rate(sum(r.closed for r in pos), len(pos)),
             "negatives_with_candidate": sum(r.candidate for r in neg),
+            "negatives_same_sender": sum(r.admitted_by == "same-sender" for r in neg),
+            "negatives_cross_sender": sum(r.admitted_by == "cross-sender" for r in neg),
             "false_links": sum(r.linked for r in neg),
             "false_closes": sum(r.would_close or r.closed for r in neg),
             "llm_calls": sum(r.llm_calls for r in self.results),
@@ -128,6 +131,9 @@ def _load_case(conn: sqlite3.Connection, owner: str, case: dict) -> None:
                     "body_text": m["body"],
                     "label_ids": "INBOX",
                     "internal_date": (BASE_TS - int(m["days_ago"] * 86400)) * 1000,
+                    "rfc822_msgid": m.get("message_id", ""),
+                    "in_reply_to": m.get("in_reply_to", ""),
+                    "references": m.get("references", ""),
                 },
             )
             conn.execute(
@@ -149,7 +155,11 @@ def run_case(case: dict, llm, settings: Settings, workdir: Path) -> CaseResult:
             conn, late, settings.link_window_days, settings.link_max_candidates
         )
         res = CaseResult(case["id"], case["kind"], case.get("scenario", ""))
-        res.candidate = any(c.thread_id == e for c in cands)
+        mine = [c for c in cands if c.thread_id == e]
+        res.candidate = bool(mine)
+        if mine:
+            same = any(k in links.SENDER_KINDS for k, _ in mine[0].shared)
+            res.admitted_by = "same-sender" if same else "cross-sender"
         links.refresh_links(conn, llm, settings, late)
         res.llm_calls = getattr(llm, "calls", 0)
         row = conn.execute(
@@ -183,7 +193,8 @@ def format_report(report: Report) -> str:
         f"link rate        : {s['link_rate']:.1%}",
         f"would-close rate : {s['would_close_rate']:.1%}",
         f"closed (actual)  : {s['closed_rate']:.1%}",
-        f"negatives reaching the LLM: {s['negatives_with_candidate']}",
+        f"negatives reaching the LLM: {s['negatives_with_candidate']} "
+        f"(same-sender {s['negatives_same_sender']}, cross-sender {s['negatives_cross_sender']})",
         f"false links      : {s['false_links']}",
         f"false closes     : {s['false_closes']}",
         f"LLM calls        : {s['llm_calls']}",
@@ -192,6 +203,9 @@ def format_report(report: Report) -> str:
     ]
     missed = [r for r in report._of("positive") if not r.candidate]
     lines += [f"  {r.id} {r.scenario}" for r in missed] or ["  none"]
+    lines += ["", "negatives reaching the LLM (admitting rule):"]
+    reached = [r for r in report._of("negative") if r.candidate]
+    lines += [f"  {r.id} {r.admitted_by} {r.scenario}" for r in reached] or ["  none"]
     return "\n".join(lines)
 
 

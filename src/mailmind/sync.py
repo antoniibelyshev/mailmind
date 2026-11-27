@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 
 from .gmail import GmailClient, HistoryExpired
-from .links import store_labels
+from .links import store_header_labels, store_labels
 from .mime import parse_message
 
 HISTORY_KEY = "history_id"
@@ -92,6 +92,15 @@ def upsert_message(conn: sqlite3.Connection, rec: dict) -> bool:
         rec.get("reply_to"),
         rec.get("label_ids"),
     )
+    if "rfc822_msgid" in rec:  # only records parsed from Gmail carry the reply headers
+        store_header_labels(
+            conn,
+            rec["id"],
+            rec["thread_id"],
+            rec.get("rfc822_msgid"),
+            rec.get("in_reply_to"),
+            rec.get("references"),
+        )
     if changed:  # let triage pick the thread up again
         conn.execute("UPDATE threads SET triaged_at = NULL WHERE id = ?", (rec["thread_id"],))
     return changed
