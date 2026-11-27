@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Measure cross-sender linking on the labelled fixtures in tests/fixtures/linking/.
+
+Each fixture case (one earlier request, one later mail from a different sender, labelled
+resolves yes/no) is loaded into its own temp DB and run through the CURRENT `links.refresh_links`
+(candidate search + one LLM verdict per candidate pair). Reported:
+
+- candidate recall: positives whose earlier thread is among the later thread's candidates
+- link rate:        positives the LLM judged 'related' (needs recall first)
+- would close:      linked positives whose earlier thread is needs-action / needs-reply
+                    (the proposed auto-close rule; links.py itself never closes anything)
+- closed:           earlier threads actually marked done by the run (0 until auto-close exists)
+- false closes:     negatives that would be closed (linked + closable) or were closed
+
+The default LLM is a scripted fake that answers from the fixture labels, and only for pairs that
+reach it as candidates, so candidate recall is what is measured. `--real` uses make_llm (a real
+Claude call per candidate pair: for an owner-run measurement, never from a worker).
+
+    uv run python scripts/eval_linking.py [--real] [--json] [--fixtures PATH]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sqlite3
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from mailmind import db, links
+from mailmind.config import Settings
+from mailmind.sync import upsert_message
+
+FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "linking" / "cases.json"
+BASE_TS = 1_800_000_000  # fixed "now" (seconds): runs are deterministic
+DAY_MS = 86_400_000
+CLOSABLE = ("needs-action", "needs-reply")  # categories an auto-close may touch (see design note)
+OWNER_DEFAULT = "me@example.org"
+
+
+class FixtureLLM:
+    """Answers link assessments from the fixture labels, only for the pair under assessment.
+
+    It identifies the two threads in the prompt by their (case-unique) subjects. A pair that is
+    not the labelled earlier/later pair gets 'unrelated', so a missed candidate can never be
+    rescued by the fake: it just never gets asked.
+    """
+
+    def __init__(self, case: dict):
+        self.case = case
+        self.calls = 0
+
+    def complete_json(self, **kw):
+        self.calls += 1
+        earlier_part, later_part = kw["user"].split("=== Later thread")
+        e, late = self.case["earlier"]["subject"], self.case["later"]["subject"]
+        hit = f"Subject: {e}" in earlier_part and f"Subject: {late}" in later_part
+        yes = hit and self.case["resolves"]
+        return {
+            "related": yes,
+            "confidence": 0.95,
+            "reason": "later mail settles the request" if yes else "different matter",
+        }
+
+
+@dataclass
+class CaseResult:
+    id: str
+    kind: str
+    scenario: str
+    candidate: bool = False
+    linked: bool = False
+    would_close: bool = False
+    closed: bool = False
+    llm_calls: int = 0
+
+
+@dataclass
+class Report:
+    results: list[CaseResult] = field(default_factory=list)
+
+    def _of(self, kind: str) -> list[CaseResult]:
+        return [r for r in self.results if r.kind == kind]
+
+    def summary(self) -> dict:
+        pos, neg = self._of("positive"), self._of("negative")
+
+        def rate(n: int, d: int) -> float:
+            return round(n / d, 3) if d else 0.0
+
+        return {
+            "positives": len(pos),
+            "negatives": len(neg),
+            "candidate_recall": rate(sum(r.candidate for r in pos), len(pos)),
+            "link_rate": rate(sum(r.linked for r in pos), len(pos)),
+            "would_close_rate": rate(sum(r.would_close for r in pos), len(pos)),
+            "closed_rate": rate(sum(r.closed for r in pos), len(pos)),
+            "negatives_with_candidate": sum(r.candidate for r in neg),
+            "false_links": sum(r.linked for r in neg),
+            "false_closes": sum(r.would_close or r.closed for r in neg),
+            "llm_calls": sum(r.llm_calls for r in self.results),
+        }
+
+
+def load_cases(path: Path = FIXTURES) -> tuple[str, list[dict]]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return data.get("owner", OWNER_DEFAULT), data["cases"]
+
+
+def _load_case(conn: sqlite3.Connection, owner: str, case: dict) -> None:
+    for side in ("earlier", "later"):
+        m = case[side]
+        with conn:
+            upsert_message(
+                conn,
+                {
+                    "id": f"{m['thread_id']}-m1",
+                    "thread_id": m["thread_id"],
+                    "from_addr": m["from"],
+                    "to_addrs": owner,
+                    "cc_addrs": "",
+                    "reply_to": m.get("reply_to", ""),
+                    "date": f"{m['days_ago']} days ago",
+                    "subject": m["subject"],
+                    "snippet": m["body"][:100],
+                    "body_text": m["body"],
+                    "label_ids": "INBOX",
+                    "internal_date": (BASE_TS - int(m["days_ago"] * 86400)) * 1000,
+                },
+            )
+            conn.execute(
+                "UPDATE threads SET category = ? WHERE id = ?", (m["category"], m["thread_id"])
+            )
+
+
+def run_case(case: dict, llm, settings: Settings, workdir: Path) -> CaseResult:
+    e, late = case["earlier"]["thread_id"], case["later"]["thread_id"]
+    if case["earlier"]["subject"] == case["later"]["subject"]:
+        raise ValueError(f"case {case['id']}: both threads have the same subject")
+    conn = db.connect(workdir / f"{case['id']}.db")
+    try:
+        _load_case(conn, OWNER_DEFAULT, case)
+        links.label_thread(conn, late, settings.link_shared_domains)
+        cands = links.find_candidates(
+            conn, late, settings.link_window_days, settings.link_max_candidates
+        )
+        res = CaseResult(case["id"], case["kind"], case.get("scenario", ""))
+        res.candidate = any(c.thread_id == e for c in cands)
+        links.refresh_links(conn, llm, settings, late)
+        res.llm_calls = getattr(llm, "calls", 0)
+        row = conn.execute(
+            "SELECT verdict FROM thread_links WHERE thread_id = ? AND linked_thread_id = ?",
+            tuple(sorted((e, late))),
+        ).fetchone()
+        res.linked = row is not None and row[0] == "related"
+        res.would_close = res.linked and case["earlier"]["category"] in CLOSABLE
+        done = conn.execute("SELECT done FROM threads WHERE id = ?", (e,)).fetchone()
+        res.closed = bool(done and done[0])
+        return res
+    finally:
+        conn.close()
+
+
+def run_eval(llm_factory, cases: list[dict], settings: Settings | None = None) -> Report:
+    """`llm_factory(case)` returns the LLM for one case (a fresh fake, or the shared real one)."""
+    settings = settings or Settings()
+    report = Report()
+    with tempfile.TemporaryDirectory(prefix="eval-linking-") as tmp:
+        for case in cases:
+            report.results.append(run_case(case, llm_factory(case), settings, Path(tmp)))
+    return report
+
+
+def format_report(report: Report) -> str:
+    s = report.summary()
+    lines = [
+        f"cases: {s['positives']} positive, {s['negatives']} negative",
+        f"candidate recall : {s['candidate_recall']:.1%}",
+        f"link rate        : {s['link_rate']:.1%}",
+        f"would-close rate : {s['would_close_rate']:.1%}",
+        f"closed (actual)  : {s['closed_rate']:.1%}",
+        f"negatives reaching the LLM: {s['negatives_with_candidate']}",
+        f"false links      : {s['false_links']}",
+        f"false closes     : {s['false_closes']}",
+        f"LLM calls        : {s['llm_calls']}",
+        "",
+        "missed positives (no candidate):",
+    ]
+    missed = [r for r in report._of("positive") if not r.candidate]
+    lines += [f"  {r.id} {r.scenario}" for r in missed] or ["  none"]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--fixtures", type=Path, default=FIXTURES)
+    p.add_argument("--json", action="store_true", help="print the summary as JSON")
+    p.add_argument(
+        "--real", action="store_true", help="use the real LLM (make_llm): one call per candidate"
+    )
+    args = p.parse_args(argv)
+    settings = Settings()
+    _, cases = load_cases(args.fixtures)
+    if args.real:
+        from mailmind.config import load_settings
+        from mailmind.llm import make_llm
+
+        settings = load_settings()
+        real = make_llm(settings)
+        report = run_eval(lambda case: real, cases, settings)
+    else:
+        report = run_eval(FixtureLLM, cases, settings)
+    print(json.dumps(report.summary(), indent=1) if args.json else format_report(report))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

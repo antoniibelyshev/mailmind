@@ -1,0 +1,1281 @@
+{
+ "owner": "me@example.org",
+ "cases": [
+  {
+   "id": "p01",
+   "kind": "positive",
+   "scenario": "meeting->calendar",
+   "earlier": {
+    "thread_id": "p01-a",
+    "from": "Dana Keller <dana.keller@brightwave.example>",
+    "subject": "Can we meet Tuesday 3pm about the Q3 roadmap?",
+    "body": "Hi, could we meet Tuesday at 3pm to go over the Q3 roadmap? Please let me know if that works. Dana",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p01-b",
+    "from": "Google Calendar <calendar-notification@google.example>",
+    "subject": "Accepted: Q3 roadmap sync @ Tue 3pm",
+    "body": "Dana Keller has accepted this invitation. Q3 roadmap sync, Tuesday 3:00pm-3:30pm.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p02",
+   "kind": "positive",
+   "scenario": "meeting->assistant",
+   "earlier": {
+    "thread_id": "p02-a",
+    "from": "Marcus Lee <marcus@orbitlabs.example>",
+    "subject": "Intro call next week?",
+    "body": "Would you have 30 minutes next week for an intro call about the partnership? Marcus",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p02-b",
+    "from": "Priya Shah <priya.shah@orbitlabs.example>",
+    "subject": "Re: Intro call next week?",
+    "body": "Hi, I'm Marcus's assistant. Confirmed for Tuesday 3pm. Invite follows.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p03",
+   "kind": "positive",
+   "scenario": "reply-only-confirmed",
+   "earlier": {
+    "thread_id": "p03-a",
+    "from": "Elena Rossi <elena@rossidesign.example>",
+    "subject": "Workshop date?",
+    "body": "Can you do the design workshop on the 14th at 10:00? Need a yes/no by Friday.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p03-b",
+    "from": "Tom Rossi <tom@rossidesign.example>",
+    "subject": "Re: Workshop date?",
+    "body": "Confirmed for Tuesday 3pm",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p04",
+   "kind": "positive",
+   "scenario": "invoice->receipt",
+   "earlier": {
+    "thread_id": "p04-a",
+    "from": "Billing <billing@cloudnest.example>",
+    "subject": "Invoice INV-20418 due 30 Sept",
+    "body": "Invoice INV-20418 for EUR 129.00 is due on 30 September. Please pay via the portal.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p04-b",
+    "from": "Payments <receipts@paygate.example>",
+    "subject": "Payment received: cloudnest INV-20418",
+    "body": "We received your payment of EUR 129.00 for invoice INV-20418 to CloudNest. Thank you.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p05",
+   "kind": "positive",
+   "scenario": "invoice->receipt",
+   "earlier": {
+    "thread_id": "p05-a",
+    "from": "Accounts <accounts@harbor-legal.example>",
+    "subject": "Reminder: invoice 7731 outstanding",
+    "body": "Our invoice 7731 (EUR 480.00) is still outstanding. Please transfer by the 5th.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p05-b",
+    "from": "Stripe <receipts+acct_91@stripe.example>",
+    "subject": "Your receipt from Harbor Legal #7731",
+    "body": "Amount paid EUR 480.00. Invoice 7731. Paid on 4 Oct.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p06",
+   "kind": "positive",
+   "scenario": "invoice->receipt",
+   "earlier": {
+    "thread_id": "p06-a",
+    "from": "Hostline Billing <noreply@hostline.example>",
+    "subject": "Action needed: card expired, invoice HL-5521",
+    "body": "Your card on file expired. Pay invoice HL-5521 (USD 36.00) to avoid suspension.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p06-b",
+    "from": "Bank Notifications <alerts@nordbank.example>",
+    "subject": "Card payment to HOSTLINE confirmed",
+    "body": "Your payment of USD 36.00 to Hostline reference HL-5521 was completed.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p07",
+   "kind": "positive",
+   "scenario": "interview->ATS",
+   "earlier": {
+    "thread_id": "p07-a",
+    "from": "Sofia Marin <sofia.marin@quanta-works.example>",
+    "subject": "Interview scheduling - Backend Engineer",
+    "body": "Hi, we'd like to invite you to interview for Backend Engineer. Which slot works: Wed 10:00 or Thu 14:00?",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p07-b",
+    "from": "Quanta Careers <no-reply@hire.talentbox.example>",
+    "subject": "Interview confirmed: Backend Engineer, Thu 14:00",
+    "body": "Your interview with Quanta Works for Backend Engineer is confirmed for Thursday 14:00. Link: https://talentbox.example/i/88",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p08",
+   "kind": "positive",
+   "scenario": "interview->ATS",
+   "earlier": {
+    "thread_id": "p08-a",
+    "from": "Jonas Weber <jonas.weber@nimbus-ag.example>",
+    "subject": "Terminvorschlag Vorstellungsgespraech",
+    "body": "Hallo, passt Ihnen Donnerstag 9:30 fuer das Vorstellungsgespraech? Bitte kurz bestaetigen.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p08-b",
+    "from": "Nimbus Karriere <noreply@jobs.talentbox.example>",
+    "subject": "Ihr Termin ist bestaetigt",
+    "body": "Ihr Gespraech am Donnerstag um 9:30 Uhr bei Nimbus AG ist bestaetigt.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p09",
+   "kind": "positive",
+   "scenario": "interview->ATS",
+   "earlier": {
+    "thread_id": "p09-a",
+    "from": "Lena Fox <lena@ravenhq.example>",
+    "subject": "Pick a time for your onsite",
+    "body": "Please pick a time for your onsite on the scheduling page, or reply with preferences.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p09-b",
+    "from": "Calendly <notifications@calendly.example>",
+    "subject": "Confirmed: Onsite with Raven HQ on Mon 9 Nov 11:00",
+    "body": "You are scheduled with Raven HQ, Monday 9 Nov at 11:00.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p10",
+   "kind": "positive",
+   "scenario": "support->other-agent",
+   "earlier": {
+    "thread_id": "p10-a",
+    "from": "Support <support@streamly.example>",
+    "subject": "[Ticket #4412] We need your invoice address",
+    "body": "Hello, to fix your billing error (ticket #4412) please send us your invoice address.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p10-b",
+    "from": "Kim Ortega <kim.ortega@streamly.example>",
+    "subject": "[Ticket #4412] Resolved",
+    "body": "Hi, this is Kim from billing. I corrected the address from your earlier mail; ticket #4412 is resolved.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p11",
+   "kind": "positive",
+   "scenario": "support->other-agent",
+   "earlier": {
+    "thread_id": "p11-a",
+    "from": "Helpdesk <help@fixitnow.example>",
+    "subject": "Case 88213: please confirm the outage window",
+    "body": "Please confirm that Saturday 02:00-04:00 is OK for the maintenance (case 88213).",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p11-b",
+    "from": "Aaron Cho <aaron@fixitnow.example>",
+    "subject": "Case 88213 closed",
+    "body": "Case 88213 is now closed: maintenance scheduled and confirmed for Saturday 02:00.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p12",
+   "kind": "positive",
+   "scenario": "support->other-agent",
+   "earlier": {
+    "thread_id": "p12-a",
+    "from": "Zendesk <support@lumenapp.example>",
+    "subject": "Your request #2299: screenshots needed",
+    "body": "Could you send screenshots of the crash? Request #2299.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p12-b",
+    "from": "Rita Novak <rita@lumenapp.example>",
+    "subject": "Fix released for request #2299",
+    "body": "The crash you reported (request #2299) is fixed in 4.2.1. No further action needed.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p13",
+   "kind": "positive",
+   "scenario": "delivery",
+   "earlier": {
+    "thread_id": "p13-a",
+    "from": "Shop <orders@pinewood.example>",
+    "subject": "Order #P-9087: please confirm delivery address",
+    "body": "Please confirm your delivery address for order #P-9087 within 48 hours.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p13-b",
+    "from": "ParcelGo <tracking@parcelgo.example>",
+    "subject": "Out for delivery: order P-9087",
+    "body": "Your parcel for order P-9087 (Pinewood) is out for delivery to Rosenweg 4.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p14",
+   "kind": "positive",
+   "scenario": "forwarded-confirmation",
+   "earlier": {
+    "thread_id": "p14-a",
+    "from": "Hotel Aurora <reservations@hotelaurora.example>",
+    "subject": "Please confirm your booking AUR-5530",
+    "body": "Please confirm your booking AUR-5530 (12-14 Nov) by replying to this mail.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p14-b",
+    "from": "Jan Brandt <jan.brandt@example.org>",
+    "subject": "Fwd: Booking AUR-5530 confirmed",
+    "body": "---------- Forwarded message ----------\nFrom: Hotel Aurora\nYour booking AUR-5530 (12-14 Nov) is confirmed.\nJan",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p15",
+   "kind": "positive",
+   "scenario": "forwarded-confirmation",
+   "earlier": {
+    "thread_id": "p15-a",
+    "from": "Alex Moreno <alex.moreno@fairwind.example>",
+    "subject": "Contract signature needed",
+    "body": "Please sign the supplier contract by Friday so we can start on the 1st.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p15-b",
+    "from": "Docs <mail@docusign.example>",
+    "subject": "Completed: Supplier contract - Fairwind",
+    "body": "All parties have signed the Supplier contract - Fairwind. Download the final copy.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p16",
+   "kind": "positive",
+   "scenario": "calendar-invite",
+   "earlier": {
+    "thread_id": "p16-a",
+    "from": "Ines Garcia <ines@tidepool.example>",
+    "subject": "Budget review - find a slot?",
+    "body": "Let's find a slot for the budget review this week. Thursday afternoon?",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p16-b",
+    "from": "Outlook <noreply@calendar.office.example>",
+    "subject": "Invitation: Budget review @ Thu 15:00",
+    "body": "Ines Garcia invited you to Budget review, Thursday 15:00-16:00, Room 2.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p17",
+   "kind": "positive",
+   "scenario": "calendar-invite",
+   "earlier": {
+    "thread_id": "p17-a",
+    "from": "Paul Adler <paul@kestrel-it.example>",
+    "subject": "Kickoff Monday?",
+    "body": "Can we kick off the migration project Monday at 9? Reply to confirm.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p17-b",
+    "from": "Zoom <no-reply@zoom.example>",
+    "subject": "Kestrel IT migration kickoff - Monday 9:00",
+    "body": "You are registered for 'Migration kickoff', Monday 9:00. Join link inside.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p18",
+   "kind": "positive",
+   "scenario": "form->submission",
+   "earlier": {
+    "thread_id": "p18-a",
+    "from": "Tax Office <info@finanzamt-city.example>",
+    "subject": "Please submit form EL-22 by 31 Oct",
+    "body": "Submit form EL-22 (reference 4410/221) by 31 October.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p18-b",
+    "from": "Elster <noreply@elster-portal.example>",
+    "subject": "Submission received: reference 4410/221",
+    "body": "Your form EL-22, reference 4410/221, was received on 28 Oct.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p19",
+   "kind": "positive",
+   "scenario": "rsvp",
+   "earlier": {
+    "thread_id": "p19-a",
+    "from": "Mia Chen <mia@wedding-mia.example>",
+    "subject": "RSVP for 21 June?",
+    "body": "Will you come on 21 June? Please RSVP by 1 May.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p19-b",
+    "from": "Zola <rsvp@zola.example>",
+    "subject": "Thanks! Your RSVP for Mia & Leo is confirmed",
+    "body": "Your response (attending, 21 June) was recorded for Mia & Leo.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p20",
+   "kind": "positive",
+   "scenario": "doc-request",
+   "earlier": {
+    "thread_id": "p20-a",
+    "from": "Carlos Vega <carlos@vega-notary.example>",
+    "subject": "Need passport copy",
+    "body": "Please send me a copy of your passport for the notary appointment.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p20-b",
+    "from": "Notary Office <office@vega-notary.example>",
+    "subject": "Documents complete",
+    "body": "We have all documents we need for your appointment. Thanks to your colleague for sending the passport copy.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p21",
+   "kind": "positive",
+   "scenario": "approval",
+   "earlier": {
+    "thread_id": "p21-a",
+    "from": "Nora Fischer <nora@ledgerline.example>",
+    "subject": "Approve PO-3301?",
+    "body": "Please approve purchase order PO-3301 (EUR 2,400).",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p21-b",
+    "from": "Procurement <workflow@procure-app.example>",
+    "subject": "PO-3301 approved",
+    "body": "Purchase order PO-3301 has been approved by Owner and sent to the supplier.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p22",
+   "kind": "positive",
+   "scenario": "payment-link",
+   "earlier": {
+    "thread_id": "p22-a",
+    "from": "Veloshop <hello@veloshop.example>",
+    "subject": "Complete your payment for order 55120",
+    "body": "Your order 55120 is waiting. Complete payment within 24h.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p22-b",
+    "from": "PayPal <service@paypal.example>",
+    "subject": "Receipt for your payment to Veloshop",
+    "body": "You paid EUR 89.90 to Veloshop for order 55120.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p23",
+   "kind": "positive",
+   "scenario": "meeting->assistant",
+   "earlier": {
+    "thread_id": "p23-a",
+    "from": "Greta Holm <greta@holm-partners.example>",
+    "subject": "Lunch on the 9th?",
+    "body": "Lunch on the 9th at 12:30 at Cafe Nord? Let me know.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p23-b",
+    "from": "Assistant to G. Holm <assistant@holm-partners.example>",
+    "subject": "Re: Lunch on the 9th?",
+    "body": "Greta confirms lunch on the 9th at 12:30, Cafe Nord. Table is booked.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p24",
+   "kind": "positive",
+   "scenario": "appointment",
+   "earlier": {
+    "thread_id": "p24-a",
+    "from": "Dr. Weiss Practice <praxis@weiss-med.example>",
+    "subject": "Terminanfrage: bitte bestaetigen",
+    "body": "Bitte bestaetigen Sie Ihren Termin am 12.11. um 8:15.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p24-b",
+    "from": "Doctolib <noreply@doctolib.example>",
+    "subject": "Termin bestaetigt: 12.11. 8:15",
+    "body": "Ihr Termin bei Dr. Weiss am 12.11. um 8:15 ist bestaetigt.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p25",
+   "kind": "positive",
+   "scenario": "subscription",
+   "earlier": {
+    "thread_id": "p25-a",
+    "from": "Notely <team@notely.example>",
+    "subject": "Confirm your email to activate account",
+    "body": "Click to confirm your email address and activate your Notely account.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p25-b",
+    "from": "Notely <welcome@mail.notely.example>",
+    "subject": "Welcome to Notely - you're all set",
+    "body": "Your email is confirmed and your account is active.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p26",
+   "kind": "positive",
+   "scenario": "reply-only-confirmed",
+   "earlier": {
+    "thread_id": "p26-a",
+    "from": "Hannah Park <hannah@parkbuild.example>",
+    "subject": "Site visit Thursday 8:00?",
+    "body": "Is Thursday 8:00 OK for the site visit at Elm Street?",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p26-b",
+    "from": "Site Office <site@parkbuild.example>",
+    "subject": "Re: Site visit Thursday 8:00?",
+    "body": "OK, confirmed for Thursday 8:00, Elm Street.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p27",
+   "kind": "positive",
+   "scenario": "flight",
+   "earlier": {
+    "thread_id": "p27-a",
+    "from": "Skyline Airlines <ops@skyline-air.example>",
+    "subject": "Action required: check in for SK 204",
+    "body": "Check in for flight SK 204 on 3 Dec before 20:00 or your seat may be reassigned.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p27-b",
+    "from": "Skyline Mobile <boarding@skyline-air.example>",
+    "subject": "Boarding pass SK 204",
+    "body": "Your boarding pass for SK 204, 3 Dec, is attached. Check-in completed.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "p28",
+   "kind": "positive",
+   "scenario": "reviewer",
+   "earlier": {
+    "thread_id": "p28-a",
+    "from": "Omar Said <omar@devforge.example>",
+    "subject": "PR #318 needs your review",
+    "body": "Could you review PR #318 (retry logic)?",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "p28-b",
+    "from": "GitHub <notifications@github.example>",
+    "subject": "Re: [devforge/app] Retry logic (PR #318)",
+    "body": "Merged #318 into main.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "n01",
+   "kind": "negative",
+   "scenario": "same-company-newsletter",
+   "earlier": {
+    "thread_id": "n01-a",
+    "from": "Dana Keller <dana.keller@brightwave.example>",
+    "subject": "Can we meet Tuesday 3pm about the Q3 roadmap?",
+    "body": "Could we meet Tuesday at 3pm to go over the Q3 roadmap? Please reply.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n01-b",
+    "from": "Brightwave News <news@brightwave.example>",
+    "subject": "Brightwave Digest: October product news",
+    "body": "New features this month. See what's new. Unsubscribe at any time.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n02",
+   "kind": "negative",
+   "scenario": "same-time-other-meeting",
+   "earlier": {
+    "thread_id": "n02-a",
+    "from": "Marcus Lee <marcus@orbitlabs.example>",
+    "subject": "Intro call next week?",
+    "body": "Would you have 30 minutes next week for an intro call about the partnership?",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n02-b",
+    "from": "Google Calendar <calendar-notification@google.example>",
+    "subject": "Accepted: Dentist @ Tue 3pm",
+    "body": "Someone accepted Dentist, Tuesday 3:00pm.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n03",
+   "kind": "negative",
+   "scenario": "same-sender-different-matter",
+   "earlier": {
+    "thread_id": "n03-a",
+    "from": "Elena Rossi <elena@rossidesign.example>",
+    "subject": "Workshop date?",
+    "body": "Can you do the design workshop on the 14th at 10:00? Need a yes/no by Friday.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n03-b",
+    "from": "Elena Rossi <elena@rossidesign.example>",
+    "subject": "Invoice for logo work",
+    "body": "Attached is our invoice for the logo work. Due in 30 days.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n04",
+   "kind": "negative",
+   "scenario": "invoice-other-number",
+   "earlier": {
+    "thread_id": "n04-a",
+    "from": "Billing <billing@cloudnest.example>",
+    "subject": "Invoice INV-20418 due 30 Sept",
+    "body": "Invoice INV-20418 for EUR 129.00 is due on 30 September.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n04-b",
+    "from": "Payments <receipts@paygate.example>",
+    "subject": "Payment received: SuperGym INV-77",
+    "body": "We received your payment of EUR 29.00 for invoice INV-77 to SuperGym.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n05",
+   "kind": "negative",
+   "scenario": "invoice-same-vendor-other-invoice",
+   "earlier": {
+    "thread_id": "n05-a",
+    "from": "Accounts <accounts@harbor-legal.example>",
+    "subject": "Reminder: invoice 7731 outstanding",
+    "body": "Our invoice 7731 (EUR 480.00) is still outstanding.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n05-b",
+    "from": "Stripe <receipts+acct_91@stripe.example>",
+    "subject": "Your receipt from Harbor Legal #7802",
+    "body": "Amount paid EUR 95.00. Invoice 7802.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n06",
+   "kind": "negative",
+   "scenario": "invoice-same-amount-other-vendor",
+   "earlier": {
+    "thread_id": "n06-a",
+    "from": "Hostline Billing <noreply@hostline.example>",
+    "subject": "Action needed: invoice HL-5521",
+    "body": "Pay invoice HL-5521 (USD 36.00) to avoid suspension.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n06-b",
+    "from": "Bank Notifications <alerts@nordbank.example>",
+    "subject": "Card payment to PIXELMART confirmed",
+    "body": "Your payment of USD 36.00 to Pixelmart reference PM-18 was completed.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n07",
+   "kind": "negative",
+   "scenario": "interview-other-role",
+   "earlier": {
+    "thread_id": "n07-a",
+    "from": "Sofia Marin <sofia.marin@quanta-works.example>",
+    "subject": "Interview scheduling - Backend Engineer",
+    "body": "We'd like to invite you to interview for Backend Engineer. Wed 10:00 or Thu 14:00?",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n07-b",
+    "from": "Quanta Careers <no-reply@hire.talentbox.example>",
+    "subject": "Application received: Data Analyst",
+    "body": "Thanks for applying for Data Analyst at Quanta Works.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n08",
+   "kind": "negative",
+   "scenario": "interview-other-company",
+   "earlier": {
+    "thread_id": "n08-a",
+    "from": "Jonas Weber <jonas.weber@nimbus-ag.example>",
+    "subject": "Terminvorschlag Vorstellungsgespraech",
+    "body": "Passt Ihnen Donnerstag 9:30 fuer das Vorstellungsgespraech?",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n08-b",
+    "from": "Other Careers <noreply@jobs.talentbox.example>",
+    "subject": "Ihr Termin ist bestaetigt",
+    "body": "Ihr Gespraech am Donnerstag um 9:30 Uhr bei Brandt GmbH ist bestaetigt.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n09",
+   "kind": "negative",
+   "scenario": "rejection-not-resolution",
+   "earlier": {
+    "thread_id": "n09-a",
+    "from": "Lena Fox <lena@ravenhq.example>",
+    "subject": "Pick a time for your onsite",
+    "body": "Please pick a time for your onsite on the scheduling page.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n09-b",
+    "from": "Lena Fox <lena@ravenhq.example>",
+    "subject": "Your application",
+    "body": "Unfortunately we decided to move forward with other candidates.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n10",
+   "kind": "negative",
+   "scenario": "support-other-ticket",
+   "earlier": {
+    "thread_id": "n10-a",
+    "from": "Support <support@streamly.example>",
+    "subject": "[Ticket #4412] We need your invoice address",
+    "body": "Please send us your invoice address for ticket #4412.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n10-b",
+    "from": "Kim Ortega <kim.ortega@streamly.example>",
+    "subject": "[Ticket #5090] Resolved",
+    "body": "Ticket #5090 about playback on the TV app is resolved.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n11",
+   "kind": "negative",
+   "scenario": "support-still-open",
+   "earlier": {
+    "thread_id": "n11-a",
+    "from": "Helpdesk <help@fixitnow.example>",
+    "subject": "Case 88213: please confirm the outage window",
+    "body": "Please confirm that Saturday 02:00-04:00 is OK (case 88213).",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n11-b",
+    "from": "Aaron Cho <aaron@fixitnow.example>",
+    "subject": "Case 88213: waiting for you",
+    "body": "Still waiting for your confirmation on case 88213. Please answer.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n12",
+   "kind": "negative",
+   "scenario": "support-asks-more",
+   "earlier": {
+    "thread_id": "n12-a",
+    "from": "Zendesk <support@lumenapp.example>",
+    "subject": "Your request #2299: screenshots needed",
+    "body": "Could you send screenshots of the crash? Request #2299.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n12-b",
+    "from": "Rita Novak <rita@lumenapp.example>",
+    "subject": "Request #2299: one more question",
+    "body": "Which OS version do you use? We still cannot reproduce request #2299.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n13",
+   "kind": "negative",
+   "scenario": "delivery-other-order",
+   "earlier": {
+    "thread_id": "n13-a",
+    "from": "Shop <orders@pinewood.example>",
+    "subject": "Order #P-9087: please confirm delivery address",
+    "body": "Please confirm your delivery address for order #P-9087.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n13-b",
+    "from": "ParcelGo <tracking@parcelgo.example>",
+    "subject": "Out for delivery: order Z-1120",
+    "body": "Your parcel for order Z-1120 (Zalando-like shop) is out for delivery.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n14",
+   "kind": "negative",
+   "scenario": "booking-other-hotel",
+   "earlier": {
+    "thread_id": "n14-a",
+    "from": "Hotel Aurora <reservations@hotelaurora.example>",
+    "subject": "Please confirm your booking AUR-5530",
+    "body": "Please confirm your booking AUR-5530 (12-14 Nov).",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n14-b",
+    "from": "Jan Brandt <jan.brandt@example.org>",
+    "subject": "Fwd: Booking SEA-1002 confirmed",
+    "body": "---------- Forwarded message ----------\nYour booking SEA-1002 at Seaview (20-22 Nov) is confirmed.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n15",
+   "kind": "negative",
+   "scenario": "contract-other",
+   "earlier": {
+    "thread_id": "n15-a",
+    "from": "Alex Moreno <alex.moreno@fairwind.example>",
+    "subject": "Contract signature needed",
+    "body": "Please sign the supplier contract by Friday.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n15-b",
+    "from": "Docs <mail@docusign.example>",
+    "subject": "Completed: NDA - Kestrel",
+    "body": "All parties have signed the NDA - Kestrel.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n16",
+   "kind": "negative",
+   "scenario": "invite-other-topic",
+   "earlier": {
+    "thread_id": "n16-a",
+    "from": "Ines Garcia <ines@tidepool.example>",
+    "subject": "Budget review - find a slot?",
+    "body": "Let's find a slot for the budget review this week.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n16-b",
+    "from": "Outlook <noreply@calendar.office.example>",
+    "subject": "Invitation: Team lunch @ Thu 15:00",
+    "body": "Someone invited you to Team lunch, Thursday 15:00.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n17",
+   "kind": "negative",
+   "scenario": "webinar-spam",
+   "earlier": {
+    "thread_id": "n17-a",
+    "from": "Paul Adler <paul@kestrel-it.example>",
+    "subject": "Kickoff Monday?",
+    "body": "Can we kick off the migration project Monday at 9?",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n17-b",
+    "from": "Zoom <no-reply@zoom.example>",
+    "subject": "Webinar: Cloud trends - Monday 9:00",
+    "body": "You are registered for 'Cloud trends', Monday 9:00.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n18",
+   "kind": "negative",
+   "scenario": "tax-other-form",
+   "earlier": {
+    "thread_id": "n18-a",
+    "from": "Tax Office <info@finanzamt-city.example>",
+    "subject": "Please submit form EL-22 by 31 Oct",
+    "body": "Submit form EL-22 (reference 4410/221) by 31 October.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n18-b",
+    "from": "Elster <noreply@elster-portal.example>",
+    "subject": "Submission received: reference 9930/118",
+    "body": "Your form VAT-4, reference 9930/118, was received.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n19",
+   "kind": "negative",
+   "scenario": "rsvp-other-event",
+   "earlier": {
+    "thread_id": "n19-a",
+    "from": "Mia Chen <mia@wedding-mia.example>",
+    "subject": "RSVP for 21 June?",
+    "body": "Will you come on 21 June? Please RSVP by 1 May.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n19-b",
+    "from": "Eventbrite <orders@eventbrite.example>",
+    "subject": "Your ticket for Jazz Night, 21 June",
+    "body": "You are going to Jazz Night on 21 June.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n20",
+   "kind": "negative",
+   "scenario": "doc-request-open",
+   "earlier": {
+    "thread_id": "n20-a",
+    "from": "Carlos Vega <carlos@vega-notary.example>",
+    "subject": "Need passport copy",
+    "body": "Please send me a copy of your passport for the notary appointment.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n20-b",
+    "from": "Notary Office <office@vega-notary.example>",
+    "subject": "Parking at the office",
+    "body": "Parking is available behind the building on Lindenstrasse.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n21",
+   "kind": "negative",
+   "scenario": "approval-other-po",
+   "earlier": {
+    "thread_id": "n21-a",
+    "from": "Nora Fischer <nora@ledgerline.example>",
+    "subject": "Approve PO-3301?",
+    "body": "Please approve purchase order PO-3301 (EUR 2,400).",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n21-b",
+    "from": "Procurement <workflow@procure-app.example>",
+    "subject": "PO-3302 approved",
+    "body": "Purchase order PO-3302 has been approved.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n22",
+   "kind": "negative",
+   "scenario": "shop-promo",
+   "earlier": {
+    "thread_id": "n22-a",
+    "from": "Veloshop <hello@veloshop.example>",
+    "subject": "Complete your payment for order 55120",
+    "body": "Your order 55120 is waiting. Complete payment within 24h.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n22-b",
+    "from": "Veloshop <promo@veloshop.example>",
+    "subject": "20% off bike lights this weekend",
+    "body": "Save 20% on lights. Limited offer.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n23",
+   "kind": "negative",
+   "scenario": "lunch-other-person",
+   "earlier": {
+    "thread_id": "n23-a",
+    "from": "Greta Holm <greta@holm-partners.example>",
+    "subject": "Lunch on the 9th?",
+    "body": "Lunch on the 9th at 12:30 at Cafe Nord? Let me know.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n23-b",
+    "from": "Assistant to G. Holm <assistant@holm-partners.example>",
+    "subject": "Quarterly report attached",
+    "body": "Please find the quarterly report attached for your information.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n24",
+   "kind": "negative",
+   "scenario": "appointment-other",
+   "earlier": {
+    "thread_id": "n24-a",
+    "from": "Dr. Weiss Practice <praxis@weiss-med.example>",
+    "subject": "Terminanfrage: bitte bestaetigen",
+    "body": "Bitte bestaetigen Sie Ihren Termin am 12.11. um 8:15.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n24-b",
+    "from": "Doctolib <noreply@doctolib.example>",
+    "subject": "Termin bestaetigt: 3.12. 16:00 Zahnarzt",
+    "body": "Ihr Termin bei Dr. Lang am 3.12. um 16:00 ist bestaetigt.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n25",
+   "kind": "negative",
+   "scenario": "subscription-other",
+   "earlier": {
+    "thread_id": "n25-a",
+    "from": "Notely <team@notely.example>",
+    "subject": "Confirm your email to activate account",
+    "body": "Click to confirm your email address and activate your Notely account.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n25-b",
+    "from": "Streamly <welcome@streamly.example>",
+    "subject": "Welcome to Streamly",
+    "body": "Your account is active. Start watching.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n26",
+   "kind": "negative",
+   "scenario": "site-visit-other",
+   "earlier": {
+    "thread_id": "n26-a",
+    "from": "Hannah Park <hannah@parkbuild.example>",
+    "subject": "Site visit Thursday 8:00?",
+    "body": "Is Thursday 8:00 OK for the site visit at Elm Street?",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n26-b",
+    "from": "Site Office <site@parkbuild.example>",
+    "subject": "Safety rules for all sites",
+    "body": "Helmets are mandatory on all sites. Please read the attached rules.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n27",
+   "kind": "negative",
+   "scenario": "flight-promo",
+   "earlier": {
+    "thread_id": "n27-a",
+    "from": "Skyline Airlines <ops@skyline-air.example>",
+    "subject": "Action required: check in for SK 204",
+    "body": "Check in for flight SK 204 on 3 Dec before 20:00.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n27-b",
+    "from": "Skyline Miles <miles@skyline-air.example>",
+    "subject": "Your miles statement",
+    "body": "You have 12,400 miles. Redeem them for upgrades.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n28",
+   "kind": "negative",
+   "scenario": "review-other-pr",
+   "earlier": {
+    "thread_id": "n28-a",
+    "from": "Omar Said <omar@devforge.example>",
+    "subject": "PR #318 needs your review",
+    "body": "Could you review PR #318 (retry logic)?",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n28-b",
+    "from": "GitHub <notifications@github.example>",
+    "subject": "Re: [devforge/app] Docs typo (PR #322)",
+    "body": "Merged #322 into main.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n29",
+   "kind": "negative",
+   "scenario": "same-subject-different-year",
+   "earlier": {
+    "thread_id": "n29-a",
+    "from": "Billing <billing@cloudnest.example>",
+    "subject": "Invoice due 30 Sept",
+    "body": "Annual invoice due 30 September, EUR 129.00.",
+    "days_ago": 61,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "n29-b",
+    "from": "Billing <billing@cloudnest.example>",
+    "subject": "Invoice due 30 Sept (last year's copy)",
+    "body": "Copy of last year's invoice, already paid in 2025.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "n30",
+   "kind": "negative",
+   "scenario": "not-actionable-earlier",
+   "earlier": {
+    "thread_id": "n30-a",
+    "from": "Marcus Lee <marcus@orbitlabs.example>",
+    "subject": "FYI: Orbit Labs office move",
+    "body": "We are moving offices next month. No action needed.",
+    "days_ago": 3,
+    "category": "fyi"
+   },
+   "later": {
+    "thread_id": "n30-b",
+    "from": "Priya Shah <priya.shah@orbitlabs.example>",
+    "subject": "Confirmed: new address",
+    "body": "Confirmed: our new address is Hafenstr. 9.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  }
+ ]
+}
