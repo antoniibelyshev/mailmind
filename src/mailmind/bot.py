@@ -66,6 +66,60 @@ def thread_context(thread: sqlite3.Row) -> str | None:
     return None
 
 
+_SIMPLE_TAGS = {
+    "bold": "b",
+    "italic": "i",
+    "underline": "u",
+    "strikethrough": "s",
+    "code": "code",
+    "pre": "pre",
+    "spoiler": "tg-spoiler",
+    "blockquote": "blockquote",
+}
+
+
+def _entities_to_html(text: str, entities: object) -> str:
+    """Rebuild Telegram HTML from message text plus entities (offsets are UTF-16 units)."""
+    units = text.encode("utf-16-le")
+    items: list[tuple[int, int, str, str]] = []
+    for ent in entities if isinstance(entities, list) else []:
+        if not isinstance(ent, dict):
+            continue
+        start, length, kind = ent.get("offset"), ent.get("length"), ent.get("type")
+        if not (isinstance(start, int) and isinstance(length, int) and length > 0):
+            continue
+        if kind == "text_link" and isinstance(ent.get("url"), str):
+            url = escape(ent["url"]).replace('"', "&quot;")
+            items.append((start, start + length, f'<a href="{url}">', "</a>"))
+        elif kind in _SIMPLE_TAGS:
+            tag = _SIMPLE_TAGS[kind]
+            items.append((start, start + length, f"<{tag}>", f"</{tag}>"))
+    items.sort(key=lambda i: (i[0], -i[1]))
+
+    def piece(a: int, b: int) -> str:
+        return escape(units[a * 2 : b * 2].decode("utf-16-le", errors="replace"))
+
+    out: list[str] = []
+    pos = 0
+    stack: list[tuple[int, str]] = []  # (end, closing tag)
+    for start, end, opening, closing in items:
+        while stack and stack[-1][0] <= start:
+            e, c = stack.pop()
+            out.append(piece(pos, e) + c)
+            pos = e
+        if stack and end > stack[-1][0]:
+            continue  # overlaps without nesting; not expressible in HTML
+        out.append(piece(pos, start) + opening)
+        pos = start
+        stack.append((end, closing))
+    while stack:
+        e, c = stack.pop()
+        out.append(piece(pos, e) + c)
+        pos = e
+    out.append(piece(pos, len(units) // 2))
+    return "".join(out)
+
+
 class Bot:
     def __init__(
         self,
@@ -144,7 +198,9 @@ class Bot:
         self.client.answer_callback_query(cb_id, result or "This action is no longer available.")
         message_id, text = message.get("message_id"), message.get("text")
         if result and isinstance(message_id, int):
-            body = f"{escape(text)}\n\n" if isinstance(text, str) else ""
+            body = ""
+            if isinstance(text, str):
+                body = f"{_entities_to_html(text, message.get('entities'))}\n\n"
             try:  # editing drops the buttons; the action itself already succeeded
                 self.client.edit_message_text(self.chat_id, message_id, body + escape(result))
             except TelegramError as exc:
