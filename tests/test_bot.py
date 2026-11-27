@@ -373,6 +373,22 @@ def test_callback_done_marks_done_and_edits_message(conn, sender):
     assert mid == 7 and "✓ Done" in text and "&lt;b&gt;" in text
 
 
+def test_callback_edit_keeps_bold_and_links(conn, sender):
+    buttons = alert_buttons(conn, sender)
+    update = cb_update(buttons["✓ Done"])
+    # "😀 Hi <x> link": emoji is 2 UTF-16 units
+    update["callback_query"]["message"]["text"] = "😀 Hi <x> link"
+    update["callback_query"]["message"]["entities"] = [
+        {"type": "bold", "offset": 3, "length": 2},
+        {"type": "text_link", "offset": 10, "length": 4, "url": "https://e.com/?a=1&b=2"},
+    ]
+    make_bot(conn, sender).handle_update(update)
+    ((_, text),) = sender.edits
+    assert text.startswith(
+        '😀 <b>Hi</b> &lt;x&gt; <a href="https://e.com/?a=1&amp;b=2">link</a>\n\n'
+    )
+
+
 def test_callback_remind_later_snoozes_for_configured_hours(conn, sender):
     buttons = alert_buttons(conn, sender, remind_later_hours=2)
     bot = make_bot(conn, sender, settings=Settings(remind_later_hours=2))
