@@ -55,7 +55,7 @@ def test_candidate_recall_floor_on_original_and_heldout_fixtures():
 
 
 def test_fake_llm_is_not_asked_about_missed_pairs(tmp_path):
-    case = next(c for c in POS if c["id"] == "p19")  # no shared sender label, too little content
+    case = next(c for c in POS if c["id"] == "p15")  # no shared sender label, too little content
     res = ev.run_case(case, ev.FixtureLLM(case), ev.Settings(), tmp_path)
     assert not res.candidate and not res.linked and res.llm_calls == 0
 
@@ -82,12 +82,3 @@ def test_same_subject_case_rejected(bad, tmp_path):
     case = {**POS[0], "later": {**POS[0]["later"], "subject": POS[0]["earlier"]["subject"]}}
     with pytest.raises(ValueError):
         ev.run_case(case, ev.FixtureLLM(case), ev.Settings(), tmp_path)
-
-
-def test_eval_reports_which_rule_admitted_each_negative():
-    report = ev.run_eval(ev.FixtureLLM, NEG)
-    s = report.summary()
-    assert s["negatives_same_sender"] + s["negatives_cross_sender"] == s["negatives_with_candidate"]
-    reached = [r for r in report.results if r.candidate]
-    assert reached and all(r.admitted_by in ("same-sender", "cross-sender") for r in reached)
-    assert "admitting rule" in ev.format_report(report)

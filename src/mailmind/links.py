@@ -12,7 +12,6 @@ an owner's unlink is stored as verdict 'unlinked' and never re-assessed.
 from __future__ import annotations
 
 import fnmatch
-import hashlib
 import logging
 import re
 import sqlite3
@@ -274,20 +273,7 @@ def backfill_labels(conn: sqlite3.Connection) -> None:
 # and stored next to the sender labels in `message_labels` under their own kinds.
 
 SENDER_KINDS = ("addr", "domain", "name")
-CONTENT_KINDS = ("ref", "datetime", "person", "org", "sorg", "subj")
-# Reply evidence (experiment 003). Header labels come from the Message-ID ('mid') and the
-# In-Reply-To/References ids ('re') at sync time; quote labels fingerprint the opening words of
-# a message's own text ('body') and of every quoted/forwarded original in it ('quote').
-HEADER_KINDS = ("mid", "re")
-QUOTE_KINDS = ("body", "quote")
-# kind on the later mail -> the kind it must match on the other thread (directional evidence:
-# a reply points at the earlier message; a subject that names an org matches its org label)
-_MATCH_KIND = {"re": "mid", "quote": "body", "sorg": "org"}
-STRONG_KINDS = ("ref", "re", "quote")  # one shared label is enough for a cross-sender pair
-SUBJECT_ORG_WEIGHT = 3  # the later subject names the earlier party (body mention: org 2)
-MAX_REFERENCES = 20
-QUOTE_WORDS = 10  # opening words fingerprinted; shorter texts get no quote label
-MAX_QUOTE_LABELS = 5
+CONTENT_KINDS = ("ref", "datetime", "person", "org", "subj")
 MAX_CONTENT_LABELS = 30  # per message (cost bound for storage and the candidate join)
 MAX_SUBJ_TOKENS = 6
 MAX_DATETIME_LABELS = 10
@@ -417,7 +403,6 @@ _ORG_MENTION = re.compile(
     r"([A-Z][\w&'-]*\.?(?:[ \t]+(?:&[ \t]+)?[A-Z][\w&'-]*){0,2})"
 )
 _NAME_WORD = r"[A-Z][a-zà-ÿ]+(?:-[A-Z][a-zà-ÿ]+)?"
-_CAPITALISED_RUN = re.compile(r"[A-Z][\w&'.-]*(?:[ \t]+(?:&[ \t]+)?[A-Z][\w&'.-]*)*")
 _PERSON_NAME = re.compile(rf"\b{_NAME_WORD}[ \t]+{_NAME_WORD}\b")  # "Dana Keller" in a body
 _HEADER_LINE = re.compile(r"^[>\s]*(?:From|Von|De|Van|Reply-To)\s*:\s*(.+)$", re.M | re.I)
 _WROTE_LINE = re.compile(
@@ -425,20 +410,6 @@ _WROTE_LINE = re.compile(
     r"(?:wrote|schrieb|a écrit|escribió|schreef)",
     re.M | re.I,
 )
-
-
-_MSGID = re.compile(r"<([^<>\s]+@[^<>\s]+)>")
-_QUOTE_SEPARATOR = re.compile(
-    r"^(?:-{2,}[ \t]*[^-\n]{3,40}?[ \t]*-{2,}|begin forwarded message:|"
-    r".{0,200}\b(?:wrote|schrieb|a écrit|escribió|schreef|ha scritto|escreveu)[ \t]*:)$",
-    re.I,
-)
-_QUOTE_HEADER = re.compile(
-    r"^(?:from|sent|date|to|cc|bcc|subject|reply-to|von|gesendet|datum|an|betreff|de|envoyé|"
-    r"à|objet|enviado|para|asunto|van|verzonden|aan|onderwerp|da|inviato|oggetto)[ \t]*:",
-    re.I,
-)
-_QUOTE_FROM = re.compile(r"^(?:from|von|de|van|da)[ \t]*:[ \t]*\S", re.I)
 
 
 def _addr_list(*fields: str | None) -> list[tuple[str, str]]:
@@ -574,111 +545,6 @@ def subject_tokens(subject: str | None) -> set[str]:
     return set(sorted(words, key=lambda w: (-len(w), w))[:MAX_SUBJ_TOKENS])
 
 
-def subject_orgs(subject: str | None) -> set[str]:
-    """Org forms of capitalised phrases anywhere in a subject ('Greenleaf Gardens: payment
-    sent', 'Supplier contract - Fairwind'), not only after a preposition."""
-    text = subject or ""
-    while (stripped := _SUBJ_PREFIX.sub("", text, count=1)) != text:
-        text = stripped
-    out: set[str] = set()
-    for m in _CAPITALISED_RUN.finditer(text):
-        words = [
-            w
-            for w in m.group(0).split()
-            if not re.search(r"\d", w)
-            and w.lower().strip(".'") not in _STOPWORDS | _ORG_GENERIC | _ORG_DROP
-        ]
-        if words:
-            out |= _org_forms(" ".join(words))
-    return out
-
-
-def header_labels(
-    rfc822_msgid: str | None, in_reply_to: str | None, references: str | None
-) -> set[tuple[str, str]]:
-    """The message's own Message-ID ('mid') and the ids it replies to ('re')."""
-    own = _MSGID.findall(rfc822_msgid or "")[:1]
-    replied = _MSGID.findall(references or "")[-MAX_REFERENCES:] + _MSGID.findall(in_reply_to or "")
-    return {("mid", i) for i in own} | {("re", i) for i in replied if i not in own}
-
-
-def store_header_labels(
-    conn: sqlite3.Connection,
-    message_id: str,
-    thread_id: str,
-    rfc822_msgid: str | None,
-    in_reply_to: str | None,
-    references: str | None,
-) -> None:
-    """Replace the header labels of one message (caller manages the transaction)."""
-    conn.execute(
-        "DELETE FROM message_labels WHERE message_id = ? AND kind IN ('mid', 're')",
-        (message_id,),
-    )
-    conn.executemany(
-        "INSERT OR IGNORE INTO message_labels (message_id, thread_id, kind, value) "
-        "VALUES (?, ?, ?, ?)",
-        [
-            (message_id, thread_id, k, v)
-            for k, v in sorted(header_labels(rfc822_msgid, in_reply_to, references))
-        ],
-    )
-
-
-def split_quotes(body: str | None) -> tuple[str, list[str]]:
-    """(own text, quoted originals) of a message body. A quote starts at a '>' line, an
-    'On … wrote:' line, a '---- Original/Forwarded message ----' separator or an Outlook
-    'From:' header block; the header lines at the start of a quote are dropped."""
-    lines = (body or "").splitlines()
-    own: list[str] = []
-    blocks: list[list[str]] = []
-    for i, line in enumerate(lines):
-        s = line.strip()
-        outlook = (
-            _QUOTE_FROM.match(s)
-            and i + 1 < len(lines)
-            and _QUOTE_HEADER.match(lines[i + 1].strip())
-        )
-        if _QUOTE_SEPARATOR.match(s) or outlook:
-            if not (blocks and not any(ln.strip() for ln in blocks[-1])):
-                blocks.append([])  # a header block right after a separator: same quote
-            if outlook:
-                blocks[-1].append(line)
-        elif s.startswith(">") and not blocks:
-            blocks.append([line])
-        elif blocks:
-            blocks[-1].append(line)
-        else:
-            own.append(line)
-    quoted = []
-    for block in blocks:
-        rest = [re.sub(r"^[\s>]+", "", ln) for ln in block]
-        while rest and (not rest[0].strip() or _QUOTE_HEADER.match(rest[0])):
-            rest.pop(0)
-        quoted.append("\n".join(rest))
-    return "\n".join(own), quoted
-
-
-def text_fingerprint(text: str) -> str | None:
-    """Hash of the first QUOTE_WORDS words (case, punctuation and line wrapping ignored)."""
-    words = re.findall(r"[^\W_]+", text.lower())
-    if len(words) < QUOTE_WORDS:
-        return None
-    return hashlib.sha1(" ".join(words[:QUOTE_WORDS]).encode()).hexdigest()[:16]
-
-
-def quote_labels(body: str | None) -> set[tuple[str, str]]:
-    """('body', fp) of the message's own text and ('quote', fp) of each quoted original: a
-    later mail that quotes an earlier one shares its fingerprint (reply evidence)."""
-    own, quoted = split_quotes(body)
-    out: set[tuple[str, str]] = set()
-    if fp := text_fingerprint(own):
-        out.add(("body", fp))
-    fps = [fp for q in quoted if (fp := text_fingerprint(q))]
-    out |= {("quote", fp) for fp in fps[:MAX_QUOTE_LABELS]}
-    return out
-
-
 def derive_content_labels(
     subject: str | None,
     body: str | None,
@@ -738,13 +604,11 @@ def derive_content_labels(
         orgs |= _org_forms(m.group(1))
     persons -= owner_name_set
     orgs -= owner_orgs
-    sorgs = subject_orgs(subject) - owner_orgs
     ordered = (
         [("ref", v) for v in sorted(refs)]
         + [("datetime", v) for v in sorted(dts)]
         + [("person", v) for v in sorted(persons)]
         + [("org", v) for v in sorted(orgs)]
-        + [("sorg", v) for v in sorted(sorgs)]
         + [("subj", v) for v in sorted(subject_tokens(subject))]
     )
     return set(ordered[:MAX_CONTENT_LABELS])
@@ -778,12 +642,10 @@ def store_content_labels(
     labels = derive_content_labels(
         subject, body, frm, rt, to, cc, lids, _seconds(internal), owner[0], owner[1], shared
     )
-    labels |= quote_labels(body)  # also for the owner's mail: a reply may quote it
-    kinds = CONTENT_KINDS + QUOTE_KINDS
     conn.execute(
         f"DELETE FROM message_labels WHERE message_id = ? AND kind IN "
-        f"({','.join('?' * len(kinds))})",
-        (mid, *kinds),
+        f"({','.join('?' * len(CONTENT_KINDS))})",
+        (mid, *CONTENT_KINDS),
     )
     conn.executemany(
         "INSERT OR IGNORE INTO message_labels (message_id, thread_id, kind, value) "
@@ -828,20 +690,15 @@ def backfill_content_labels(
 
 def content_score(shared: Iterable[tuple[str, str]]) -> int:
     """Rank of a cross-sender pair from its shared content labels (design note §1): each ref
-    5; date+hour 3 or date 2 (once); person 2 (once); org 2, or 3 when named in the later
-    subject (once); subject tokens 1 each. Reply evidence (In-Reply-To/References id, quoted
-    original) counts like a ref."""
+    5; date+hour 3 or date 2 (once); person 2 (once); org 2 (once); subject tokens 1 each."""
     by_kind: dict[str, set[str]] = {}
     for k, v in shared:
         by_kind.setdefault(k, set()).add(v)
     dts = by_kind.get("datetime", set())
-    score = WEIGHTS["ref"] * sum(len(by_kind.get(k, ())) for k in STRONG_KINDS)
+    score = WEIGHTS["ref"] * len(by_kind.get("ref", ()))
     score += 3 if any("T" in v for v in dts) else (2 if dts else 0)
     score += WEIGHTS["person"] * bool(by_kind.get("person"))
-    if by_kind.get("sorg"):
-        score += SUBJECT_ORG_WEIGHT
-    elif by_kind.get("org"):
-        score += WEIGHTS["org"]
+    score += WEIGHTS["org"] * bool(by_kind.get("org"))
     score += WEIGHTS["subj"] * len(by_kind.get("subj", ()))
     return score
 
@@ -872,10 +729,8 @@ def find_candidates(
     Same sender (a shared sender label, task-25): any such thread within `window_days`.
     Other sender (only content labels shared, design note §1): an EARLIER thread that is open
     (not done, not snoozed) and needs-action/needs-reply, within CONTENT_WINDOW_DAYS (at most
-    `window_days`), sharing a reference number or reply evidence (one of its Message-IDs in
-    our In-Reply-To/References, or one of its messages quoted in ours) or scoring >=
-    CONTENT_MIN_SCORE. Threads triaged as noise are never candidates (newsletters are not
-    follow-ups).
+    `window_days`), sharing a reference number or scoring >= CONTENT_MIN_SCORE.
+    Threads triaged as noise are never candidates (newsletters are not follow-ups).
     """
     if limit < 1:
         return []
@@ -884,15 +739,12 @@ def find_candidates(
         return []
     mine = _seconds(me[0])
     now = int(time.time())
-    match_kind = " ".join(f"WHEN '{k}' THEN '{v}'" for k, v in _MATCH_KIND.items())
     rows = conn.execute(
-        "SELECT DISTINCT o.thread_id, s.kind, o.value, t.last_message_at, t.category, t.done, "
+        "SELECT DISTINCT o.thread_id, o.kind, o.value, t.last_message_at, t.category, t.done, "
         "t.snoozed_until FROM message_labels s JOIN message_labels o "
-        f"ON o.kind = CASE s.kind {match_kind} ELSE s.kind END "
-        "AND o.value = s.value AND o.thread_id != s.thread_id "
+        "ON o.kind = s.kind AND o.value = s.value AND o.thread_id != s.thread_id "
         "JOIN threads t ON t.id = o.thread_id "
-        "WHERE s.thread_id = ? AND s.kind NOT IN ('mid', 'body') "
-        "AND (t.category IS NULL OR t.category != 'noise')",
+        "WHERE s.thread_id = ? AND (t.category IS NULL OR t.category != 'noise')",
         (thread_id,),
     ).fetchall()
     by_thread: dict[str, set[tuple[str, str]]] = {}
@@ -914,7 +766,7 @@ def find_candidates(
         if not sender:  # cross-sender: only an earlier open request with enough evidence
             if not (closable[tid] and 0 <= mine - last[tid] <= content_window):
                 continue
-            if content < CONTENT_MIN_SCORE and not any(k in STRONG_KINDS for k, _ in labels):
+            if content < CONTENT_MIN_SCORE and not any(k == "ref" for k, _ in labels):
                 continue
         cands.append(Candidate(tid, sender + content, tuple(sorted(labels))))
     cands.sort(key=lambda c: (-c.score, -last[c.thread_id], c.thread_id))
