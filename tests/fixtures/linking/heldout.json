@@ -1,0 +1,490 @@
+{
+ "owner": "me@example.org",
+ "note": "Held-out set for experiment 002, written before any content-label extractor was tuned. Other vendors, languages (es, fr, nl, de), date formats (ISO, dd/mm, d.m., 'next Monday', 12h clock) and reply-only confirmations than cases.json. Never tune extractors against these strings.",
+ "cases": [
+  {
+   "id": "h-p01",
+   "kind": "positive",
+   "scenario": "utility-bill->bank-debit (es)",
+   "earlier": {
+    "thread_id": "hp01-a",
+    "from": "Aguas Claras <facturas@aguasclaras.example>",
+    "subject": "Factura FAC-2027-0113 pendiente de pago",
+    "body": "Su factura FAC-2027-0113 por 42,50 EUR vence el 25/01/2027. Puede pagarla en linea.",
+    "days_ago": 5,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "hp01-b",
+    "from": "Banco Sol <avisos@bancosol.example>",
+    "subject": "Pago realizado",
+    "body": "Se ha realizado el pago de 42,50 EUR a Aguas Claras, referencia FAC-2027-0113.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h-p02",
+   "kind": "positive",
+   "scenario": "meeting->calendar (fr)",
+   "earlier": {
+    "thread_id": "hp02-a",
+    "from": "Claire Dubois <claire@atelier-lumen.example>",
+    "subject": "Point projet jeudi 14h ?",
+    "body": "Bonjour, pouvons-nous faire le point sur le projet Lumen jeudi a 14h ? Merci de confirmer. Claire",
+    "days_ago": 4,
+    "category": "needs-reply"
+   },
+   "later": {
+    "thread_id": "hp02-b",
+    "from": "Agenda <agenda-noreply@calendrier.example>",
+    "subject": "Invitation acceptee : Point projet Lumen",
+    "body": "Claire Dubois a accepte l'invitation : Point projet Lumen, jeudi 14 janvier 2027, 14:00-15:00.",
+    "days_ago": 3,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h-p03",
+   "kind": "positive",
+   "scenario": "reply-only-with-quote (colleague answers)",
+   "earlier": {
+    "thread_id": "hp03-a",
+    "from": "Rahul Mehta <rahul@mehta-consult.example>",
+    "subject": "Call to review the proposal",
+    "body": "Could we do a call on Wednesday at 4:30pm to review the proposal?",
+    "days_ago": 4,
+    "category": "needs-reply"
+   },
+   "later": {
+    "thread_id": "hp03-b",
+    "from": "Anna Berg <anna@bergstudio.example>",
+    "subject": "Re: Call to review the proposal",
+    "body": "Yes, works for us, I'll join.\n\nOn Mon, 11 Jan 2027 at 09:12, Rahul Mehta <rahul@mehta-consult.example> wrote:\n> Could we do a call on Wednesday at 4:30pm to review the proposal?",
+    "days_ago": 3,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h-p04",
+   "kind": "positive",
+   "scenario": "order->payment-provider (nl)",
+   "earlier": {
+    "thread_id": "hp04-a",
+    "from": "Webwinkel Tulp <service@tulpshop.example>",
+    "subject": "Uw bestelling wacht op betaling",
+    "body": "Uw bestelling 2027-88412 wacht op betaling. Betaal binnen 3 dagen, anders vervalt de bestelling.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "hp04-b",
+    "from": "Mollie Betalingen <betalingen@mollie.example>",
+    "subject": "Betaling geslaagd",
+    "body": "Uw betaling van 64,95 EUR aan Tulpshop (bestelnummer 2027-88412) is geslaagd.",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h-p05",
+   "kind": "positive",
+   "scenario": "interview->scheduling-tool (ISO date)",
+   "earlier": {
+    "thread_id": "hp05-a",
+    "from": "Recruiting at Polaris <talent@polaris-robotics.example>",
+    "subject": "Next step: technical interview",
+    "body": "Please choose a slot for your technical interview (Senior Data Engineer): Tuesday 19 January 2027 at 10:30 or Wednesday 20 January at 15:00.",
+    "days_ago": 5,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "hp05-b",
+    "from": "SmartHire Scheduling <no-reply@smarthire.example>",
+    "subject": "Booked: 2027-01-20 15:00",
+    "body": "Your technical interview with Polaris Robotics for Senior Data Engineer is booked for 2027-01-20 15:00 (CET).",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h-p06",
+   "kind": "positive",
+   "scenario": "third-party-confirms (d.m. date)",
+   "earlier": {
+    "thread_id": "hp06-a",
+    "from": "Tom Becker <tom@beckerlaw.example>",
+    "subject": "Signing appointment",
+    "body": "Could you come by the office on Friday 22 January at 11:00 to sign the lease? Laura Stein from the landlord's side will attend too.",
+    "days_ago": 6,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "hp06-b",
+    "from": "Laura Stein <l.stein@steinimmo.example>",
+    "subject": "See you then",
+    "body": "Hi, just confirming I'll be at Becker Law on 22.01. at 11:00 for the signing. Laura",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h-p07",
+   "kind": "positive",
+   "scenario": "invoice->bank-transfer (US date)",
+   "earlier": {
+    "thread_id": "hp07-a",
+    "from": "Studio Kraft <billing@studiokraft.example>",
+    "subject": "Payment due January 31",
+    "body": "Please settle invoice 2027/014 (USD 1,250.00) by January 31, 2027.",
+    "days_ago": 7,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "hp07-b",
+    "from": "Wise <noreply@wise.example>",
+    "subject": "You sent USD 1,250.00",
+    "body": "Your transfer to Studio Kraft LLC is complete. Reference: 2027/014.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h-p08",
+   "kind": "positive",
+   "scenario": "upload-request->portal (de, no shared ref)",
+   "earlier": {
+    "thread_id": "hp08-a",
+    "from": "Steuerkanzlei Klein <kanzlei@klein-stb.example>",
+    "subject": "Belege fuer die Steuererklaerung 2026",
+    "body": "Bitte laden Sie bis zum 15. Februar die Belege fuer 2026 im Portal hoch.",
+    "days_ago": 6,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "hp08-b",
+    "from": "Belegportal <noreply@belegportal.example>",
+    "subject": "Upload abgeschlossen",
+    "body": "Ihre Belege wurden erfolgreich an Steuerkanzlei Klein uebermittelt.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h-p09",
+   "kind": "positive",
+   "scenario": "return-request->carrier",
+   "earlier": {
+    "thread_id": "hp09-a",
+    "from": "Lumo Store <returns@lumostore.example>",
+    "subject": "Your return: please send the parcel by 25 Jan",
+    "body": "Please drop your return parcel (RMA-4471) at any post office by 25 January.",
+    "days_ago": 5,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "hp09-b",
+    "from": "PostFast Tracking <tracking@postfast.example>",
+    "subject": "Your parcel has been handed in",
+    "body": "Shipment 00340434161 to LUMO STORE returns centre was handed in on 13.01.2027.",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h-p10",
+   "kind": "positive",
+   "scenario": "relative-date->calendar (12h clock)",
+   "earlier": {
+    "thread_id": "hp10-a",
+    "from": "Ben Okafor <ben@okafor-design.example>",
+    "subject": "Time for feedback on the mockups?",
+    "body": "Do you have time for a feedback session on the mockups next Monday around 2:30 pm?",
+    "days_ago": 2,
+    "category": "needs-reply"
+   },
+   "later": {
+    "thread_id": "hp10-b",
+    "from": "Calendar <calendar-noreply@cal.example>",
+    "subject": "Invitation: Mockup feedback @ Mon Jan 18, 2027 2:30pm - 3pm",
+    "body": "Ben Okafor has invited you. Mockup feedback, Monday Jan 18, 2027 2:30pm - 3:00pm (CET).",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h-p11",
+   "kind": "positive",
+   "scenario": "reply-only-no-quote (other party, dd/m)",
+   "earlier": {
+    "thread_id": "hp11-a",
+    "from": "Yuki Tanaka <yuki@tanaka-arch.example>",
+    "subject": "Site meeting with the contractor",
+    "body": "Can we meet at the site on 20 Jan at 9:00 with Jorge Silva from the contractor?",
+    "days_ago": 4,
+    "category": "needs-reply"
+   },
+   "later": {
+    "thread_id": "hp11-b",
+    "from": "Jorge Silva <jorge@silvabuild.example>",
+    "subject": "Confirmed",
+    "body": "Confirmed, 20/1 9:00 at the site. Jorge",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h-n01",
+   "kind": "negative",
+   "scenario": "same-utility-other-period",
+   "earlier": {
+    "thread_id": "hn01-a",
+    "from": "Aguas Claras <facturas@aguasclaras.example>",
+    "subject": "Factura FAC-2027-0113 pendiente de pago",
+    "body": "Su factura FAC-2027-0113 por 42,50 EUR vence el 25/01/2027.",
+    "days_ago": 5,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "hn01-b",
+    "from": "Banco Sol <avisos@bancosol.example>",
+    "subject": "Pago realizado",
+    "body": "Se ha realizado el pago de 39,10 EUR a Aguas Claras, referencia FAC-2026-1187.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h-n02",
+   "kind": "negative",
+   "scenario": "same-slot-other-meeting (fr)",
+   "earlier": {
+    "thread_id": "hn02-a",
+    "from": "Claire Dubois <claire@atelier-lumen.example>",
+    "subject": "Point projet jeudi 14h ?",
+    "body": "Bonjour, pouvons-nous faire le point sur le projet Lumen jeudi a 14h ?",
+    "days_ago": 4,
+    "category": "needs-reply"
+   },
+   "later": {
+    "thread_id": "hn02-b",
+    "from": "Agenda <agenda-noreply@calendrier.example>",
+    "subject": "Rappel : Dentiste",
+    "body": "Rappel : Dentiste, jeudi 14 janvier 2027, 14:00-14:30.",
+    "days_ago": 3,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h-n03",
+   "kind": "negative",
+   "scenario": "reply-declines-with-quote",
+   "earlier": {
+    "thread_id": "hn03-a",
+    "from": "Rahul Mehta <rahul@mehta-consult.example>",
+    "subject": "Call to review the proposal",
+    "body": "Could we do a call on Wednesday at 4:30pm to review the proposal?",
+    "days_ago": 4,
+    "category": "needs-reply"
+   },
+   "later": {
+    "thread_id": "hn03-b",
+    "from": "Anna Berg <anna@bergstudio.example>",
+    "subject": "Re: Call to review the proposal",
+    "body": "Sorry, I can't make it then; can you suggest other times?\n\nOn Mon, 11 Jan 2027 at 09:12, Rahul Mehta <rahul@mehta-consult.example> wrote:\n> Could we do a call on Wednesday at 4:30pm to review the proposal?",
+    "days_ago": 3,
+    "category": "needs-reply"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h-n04",
+   "kind": "negative",
+   "scenario": "payment-provider-other-shop (nl)",
+   "earlier": {
+    "thread_id": "hn04-a",
+    "from": "Webwinkel Tulp <service@tulpshop.example>",
+    "subject": "Uw bestelling wacht op betaling",
+    "body": "Uw bestelling 2027-88412 wacht op betaling. Betaal binnen 3 dagen.",
+    "days_ago": 3,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "hn04-b",
+    "from": "Mollie Betalingen <betalingen@mollie.example>",
+    "subject": "Betaling geslaagd",
+    "body": "Uw betaling van 18,00 EUR aan Fietsenhuis (bestelnummer 2027-90017) is geslaagd.",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h-n05",
+   "kind": "negative",
+   "scenario": "same-slot-other-employer",
+   "earlier": {
+    "thread_id": "hn05-a",
+    "from": "Recruiting at Polaris <talent@polaris-robotics.example>",
+    "subject": "Next step: technical interview",
+    "body": "Please choose a slot for your technical interview: Tuesday 19 January 2027 at 10:30 or Wednesday 20 January at 15:00.",
+    "days_ago": 5,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "hn05-b",
+    "from": "SmartHire Scheduling <no-reply@smarthire.example>",
+    "subject": "Booked: 2027-01-20 15:00 with Nova Labs",
+    "body": "Your interview with Nova Labs for Product Designer is booked for 2027-01-20 15:00 (CET).",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h-n06",
+   "kind": "negative",
+   "scenario": "same-person-newsletter",
+   "earlier": {
+    "thread_id": "hn06-a",
+    "from": "Tom Becker <tom@beckerlaw.example>",
+    "subject": "Signing appointment",
+    "body": "Could you come by the office on Friday 22 January at 11:00 to sign the lease? Laura Stein from the landlord's side will attend too.",
+    "days_ago": 6,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "hn06-b",
+    "from": "Laura Stein <l.stein@steinimmo.example>",
+    "subject": "Market update January",
+    "body": "Rents in the city rose 2% this quarter. Read the full market update on our website.",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h-n07",
+   "kind": "negative",
+   "scenario": "same-amount-other-payee",
+   "earlier": {
+    "thread_id": "hn07-a",
+    "from": "Studio Kraft <billing@studiokraft.example>",
+    "subject": "Payment due January 31",
+    "body": "Please settle invoice 2027/014 (USD 1,250.00) by January 31, 2027.",
+    "days_ago": 7,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "hn07-b",
+    "from": "Wise <noreply@wise.example>",
+    "subject": "You sent USD 1,250.00",
+    "body": "Your transfer to Nordlicht GmbH is complete. Reference: 2026/388.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h-n08",
+   "kind": "negative",
+   "scenario": "same-shop-newsletter",
+   "earlier": {
+    "thread_id": "hn08-a",
+    "from": "Lumo Store <returns@lumostore.example>",
+    "subject": "Your return: please send the parcel by 25 Jan",
+    "body": "Please drop your return parcel (RMA-4471) at any post office by 25 January.",
+    "days_ago": 5,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "hn08-b",
+    "from": "Lumo Store <news@lumostore.example>",
+    "subject": "New arrivals for spring",
+    "body": "Discover our new spring collection. Free shipping this week.",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h-n09",
+   "kind": "negative",
+   "scenario": "same-slot-other-invite (12h clock)",
+   "earlier": {
+    "thread_id": "hn09-a",
+    "from": "Ben Okafor <ben@okafor-design.example>",
+    "subject": "Time for feedback on the mockups?",
+    "body": "Do you have time for a feedback session on the mockups next Monday around 2:30 pm?",
+    "days_ago": 2,
+    "category": "needs-reply"
+   },
+   "later": {
+    "thread_id": "hn09-b",
+    "from": "Calendar <calendar-noreply@cal.example>",
+    "subject": "Invitation: Dentist @ Mon Jan 18, 2027 2:30pm - 3pm",
+    "body": "You have been invited to Dentist, Monday Jan 18, 2027 2:30pm - 3:00pm.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h-n10",
+   "kind": "negative",
+   "scenario": "e-signature-other-document",
+   "earlier": {
+    "thread_id": "hn10-a",
+    "from": "Vertex Legal <legal@vertex-partners.example>",
+    "subject": "Please sign the NDA for project Atlas",
+    "body": "Please sign the NDA for project Atlas by Friday so we can share the data room.",
+    "days_ago": 4,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "hn10-b",
+    "from": "SignFlow <echo@signflow.example>",
+    "subject": "Signed and filed: Lease agreement - Becker",
+    "body": "All parties have signed Lease agreement - Becker. A copy is attached.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h-n11",
+   "kind": "negative",
+   "scenario": "same-slot-shared-word-webinar",
+   "earlier": {
+    "thread_id": "hn11-a",
+    "from": "Yuki Tanaka <yuki@tanaka-arch.example>",
+    "subject": "Site meeting with the contractor",
+    "body": "Can we meet at the site on 20 Jan at 9:00 with Jorge Silva from the contractor?",
+    "days_ago": 4,
+    "category": "needs-reply"
+   },
+   "later": {
+    "thread_id": "hn11-b",
+    "from": "Webinars <no-reply@webinarhub.example>",
+    "subject": "Registered: Site reliability basics",
+    "body": "You are registered for Site reliability basics on 20 Jan at 9:00.",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": false
+  }
+ ]
+}
