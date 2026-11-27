@@ -1,0 +1,547 @@
+{
+ "owner": "me@example.org",
+ "note": "Second held-out set for experiment 003, written and committed before the 002 extractors were revived or any new signal was added. New shapes: replies whose subject changed but whose In-Reply-To/References point at the earlier message, Outlook-style and '>' quoted originals, the earlier party's org named in the later subject without a preposition, Portuguese and Italian mail, alphanumeric booking codes and hyphenated order numbers. Earlier messages carry an optional 'message_id' (the RFC 5322 Message-ID header); later messages an optional 'in_reply_to' / 'references'. Never tune extractors against these strings.",
+ "cases": [
+  {
+   "id": "h2-p01",
+   "kind": "positive",
+   "scenario": "reply-with-new-subject (In-Reply-To), partner approves a quote",
+   "earlier": {
+    "thread_id": "h2p01-a",
+    "message_id": "<q-5521.1767@mail.novak-interiors.example>",
+    "from": "Marta Novak <marta@novak-interiors.example>",
+    "subject": "Quote for the kitchen renovation",
+    "body": "Hello, attached are options A and B for the kitchen. Please let me know which one you want so we can book the fitters.",
+    "days_ago": 6,
+    "category": "needs-reply"
+   },
+   "later": {
+    "thread_id": "h2p01-b",
+    "in_reply_to": "<q-5521.1767@mail.novak-interiors.example>",
+    "references": "<q-5521.1767@mail.novak-interiors.example>",
+    "from": "Piotr Zielinski <piotr.zielinski@zielinski-home.example>",
+    "subject": "Go ahead with option B",
+    "body": "Hi Marta, we talked it over and we'll take option B. Please go ahead and book the fitters. Piotr",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h2-p02",
+   "kind": "positive",
+   "scenario": "References chain only, security desk grants access",
+   "earlier": {
+    "thread_id": "h2p02-a",
+    "message_id": "<20270108.77@campus-ops.example>",
+    "from": "Facilities <facilities@campus-ops.example>",
+    "subject": "Weekend access request needs your confirmation",
+    "body": "You asked for weekend access to lab 3.14. Please confirm the request so security can activate your badge.",
+    "days_ago": 7,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2p02-b",
+    "in_reply_to": "<a91f@desk.guardcorp.example>",
+    "references": "<20270108.77@campus-ops.example> <a91f@desk.guardcorp.example>",
+    "from": "Security Desk <desk@guardcorp.example>",
+    "subject": "Badge activated",
+    "body": "Your badge now opens the lab on Saturdays and Sundays until the end of March.",
+    "days_ago": 3,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h2-p03",
+   "kind": "positive",
+   "scenario": "Outlook-style quoted original, subject changed",
+   "earlier": {
+    "thread_id": "h2p03-a",
+    "from": "Felix Braun <felix@braun-audio.example>",
+    "subject": "Need the signed delivery note",
+    "body": "Hi, could you send me the signed delivery note for the speaker shipment from last week? Our accounting needs it before Friday. Thanks, Felix",
+    "days_ago": 5,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2p03-b",
+    "from": "Office Team <office@meridian-events.example>",
+    "subject": "Delivery note attached",
+    "body": "Hi Felix, the signed note is attached.\n\nBest, Office Team\n\n-----Original Message-----\nFrom: Felix Braun <felix@braun-audio.example>\nSent: Sunday, January 10, 2027 10:02\nSubject: Need the signed delivery note\n\nHi, could you send me the signed delivery note for the speaker shipment from last week? Our accounting needs it before Friday. Thanks, Felix",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h2-p04",
+   "kind": "positive",
+   "scenario": "org named at the start of the later subject (bank app)",
+   "earlier": {
+    "thread_id": "h2p04-a",
+    "from": "Accounts <ar@greenleaf-gardens.example>",
+    "subject": "Overdue: December maintenance",
+    "body": "Dear customer, the December garden maintenance (180.00 EUR) is still unpaid. Please transfer the amount this week.",
+    "days_ago": 8,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2p04-b",
+    "from": "Revolut <no-reply@revolut.example>",
+    "subject": "Greenleaf Gardens: payment sent",
+    "body": "You sent EUR 180.00. The money is on its way.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h2-p05",
+   "kind": "positive",
+   "scenario": "refund (it), org in subject plus ref with a prefix on one side only",
+   "earlier": {
+    "thread_id": "h2p05-a",
+    "from": "Ufficio Clienti <clienti@ferrovia-nord.example>",
+    "subject": "Rimborso: inviaci il tuo IBAN",
+    "body": "Per completare la pratica di rimborso 662190 abbiamo bisogno del tuo IBAN. Rispondi entro 10 giorni.",
+    "days_ago": 6,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2p05-b",
+    "from": "Banca Verde <notifiche@bancaverde.example>",
+    "subject": "Ferrovia Nord - bonifico ricevuto",
+    "body": "Hai ricevuto un bonifico di 37,80 EUR. Causale: RIMB-662190.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h2-p06",
+   "kind": "positive",
+   "scenario": "meeting->calendar (pt)",
+   "earlier": {
+    "thread_id": "h2p06-a",
+    "from": "Joana Pires <joana@pires-arq.example>",
+    "subject": "Reuniao sobre a obra?",
+    "body": "Ola, podemos reunir na segunda-feira, 18 de janeiro, as 10h para falar da obra? Joana",
+    "days_ago": 4,
+    "category": "needs-reply"
+   },
+   "later": {
+    "thread_id": "h2p06-b",
+    "from": "Microsoft Teams <noreply@teams.example>",
+    "subject": "Aceite: Reuniao obra Pires",
+    "body": "Joana Pires aceitou o convite: Reuniao obra, segunda-feira 18 de janeiro de 2027, 10:00-10:30.",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h2-p07",
+   "kind": "positive",
+   "scenario": "meter reading request->portal receipt (de, meter id)",
+   "earlier": {
+    "thread_id": "h2p07-a",
+    "from": "Kundenservice <service@stadtwerke-ost.example>",
+    "subject": "Ihre Zaehlerstandsmeldung fehlt",
+    "body": "Fuer Ihren Stromzaehler 1EBZ0099 fehlt noch der Zaehlerstand zum Jahreswechsel. Bitte melden Sie ihn bis 20.01.2027.",
+    "days_ago": 6,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2p07-b",
+    "from": "Kundenportal <noreply@portal-swo.example>",
+    "subject": "Zaehlerstand erfasst",
+    "body": "Der Zaehlerstand 04512 kWh fuer Zaehler 1EBZ0099 wurde am 14.01.2027 erfasst. Vielen Dank.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h2-p08",
+   "kind": "positive",
+   "scenario": "access request (file-sharing service)->requester thanks",
+   "earlier": {
+    "thread_id": "h2p08-a",
+    "from": "Dropbox <no-reply@dropbox.example>",
+    "subject": "Sara Lind requested access to Budget 2027",
+    "body": "Sara Lind (sara@lind-co.example) requested access to the file Budget 2027. Share the file or ignore the request.",
+    "days_ago": 4,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2p08-b",
+    "from": "Sara Lind <sara@lind-co.example>",
+    "subject": "Thanks for the access!",
+    "body": "Got it, I can open the budget file now. Thanks! Sara",
+    "days_ago": 3,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h2-p09",
+   "kind": "positive",
+   "scenario": "'>' quoted original from a CC'd authority, subject changed",
+   "earlier": {
+    "thread_id": "h2p09-a",
+    "from": "Ola Nordmann <ola@fjord-film.example>",
+    "subject": "Can you send the location permit?",
+    "body": "We still need the location permit for the shoot at the harbour on 20 January. Can you send it to me?",
+    "days_ago": 5,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2p09-b",
+    "from": "Permits Office <permits@harbour-city.example>",
+    "subject": "Permit 2027/114 issued",
+    "body": "Dear applicant, permit 2027/114 for filming at the harbour is issued and attached.\n\nOn Sun, 10 Jan 2027, Ola Nordmann <ola@fjord-film.example> wrote:\n> We still need the location permit for the shoot at the harbour on 20 January. Can you send it to me?",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h2-p10",
+   "kind": "positive",
+   "scenario": "alphanumeric booking code (rail reseller->operator)",
+   "earlier": {
+    "thread_id": "h2p10-a",
+    "from": "Trainline <help@trainline.example>",
+    "subject": "Seat reservation incomplete",
+    "body": "Your booking TL8K2Q has no seat reservation yet. Please choose a seat to complete it.",
+    "days_ago": 5,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2p10-b",
+    "from": "Eurostar <tickets@eurostar.example>",
+    "subject": "Your e-ticket is ready",
+    "body": "Booking reference TL8K2Q. Coach 7, seat 41. Have a good trip.",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h2-p11",
+   "kind": "positive",
+   "scenario": "reply-with-new-subject (In-Reply-To), private address answers a professor",
+   "earlier": {
+    "thread_id": "h2p11-a",
+    "message_id": "<CAH7x9=ruiz.ff21@mail.uni-valle.example>",
+    "from": "Prof. Ana Ruiz <a.ruiz@uni-valle.example>",
+    "subject": "Thesis committee",
+    "body": "Dear all, could each of you propose two dates in February for the thesis committee? Best, Ana",
+    "days_ago": 6,
+    "category": "needs-reply"
+   },
+   "later": {
+    "thread_id": "h2p11-b",
+    "in_reply_to": "<CAH7x9=ruiz.ff21@mail.uni-valle.example>",
+    "references": "<CAH7x9=ruiz.ff21@mail.uni-valle.example>",
+    "from": "Lucia Gomez <lucia.gomez@mailbox.example>",
+    "subject": "Fechas",
+    "body": "Ana, el 9 y el 16 de febrero me vienen bien. Saludos, Lucia",
+    "days_ago": 4,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h2-p12",
+   "kind": "positive",
+   "scenario": "furniture store->carrier sets the delivery slot (de, hyphenated order)",
+   "earlier": {
+    "thread_id": "h2p12-a",
+    "from": "Moebelhaus Eiche <lieferung@moebel-eiche.example>",
+    "subject": "Liefertermin vereinbaren",
+    "body": "Bitte vereinbaren Sie einen Liefertermin fuer Ihren Auftrag 7781-22. Unsere Spedition meldet sich bei Ihnen.",
+    "days_ago": 7,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2p12-b",
+    "from": "Spedition Kraus <dispo@kraus-logistik.example>",
+    "subject": "Liefertermin: Mi 20.01.2027, 8-12 Uhr",
+    "body": "Im Auftrag von Moebelhaus Eiche liefern wir Ihre Bestellung 7781-22 am Mittwoch, 20.01.2027 zwischen 8 und 12 Uhr.",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": true
+  },
+  {
+   "id": "h2-n01",
+   "kind": "negative",
+   "scenario": "reply-with-new-subject (In-Reply-To) that postpones",
+   "earlier": {
+    "thread_id": "h2n01-a",
+    "message_id": "<q-5521.1767@mail.novak-interiors.example>",
+    "from": "Marta Novak <marta@novak-interiors.example>",
+    "subject": "Quote for the kitchen renovation",
+    "body": "Hello, attached are options A and B for the kitchen. Please let me know which one you want so we can book the fitters.",
+    "days_ago": 6,
+    "category": "needs-reply"
+   },
+   "later": {
+    "thread_id": "h2n01-b",
+    "in_reply_to": "<q-5521.1767@mail.novak-interiors.example>",
+    "references": "<q-5521.1767@mail.novak-interiors.example>",
+    "from": "Piotr Zielinski <piotr.zielinski@zielinski-home.example>",
+    "subject": "Kitchen - can we wait until spring?",
+    "body": "Hi Marta, we haven't decided yet. Could you hold the offer until March? We'll come back to you then. Piotr",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h2-n02",
+   "kind": "negative",
+   "scenario": "same org in the later subject, newsletter",
+   "earlier": {
+    "thread_id": "h2n02-a",
+    "from": "Accounts <ar@greenleaf-gardens.example>",
+    "subject": "Overdue: December maintenance",
+    "body": "Dear customer, the December garden maintenance (180.00 EUR) is still unpaid. Please transfer the amount this week.",
+    "days_ago": 8,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2n02-b",
+    "from": "Garden Club Weekly <digest@gardenclub.example>",
+    "subject": "Greenleaf Gardens opens a second nursery",
+    "body": "This week: Greenleaf Gardens opens a nursery in the north quarter, and our tips for winter pruning.",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h2-n03",
+   "kind": "negative",
+   "scenario": "quotes a different mail from the same requester",
+   "earlier": {
+    "thread_id": "h2n03-a",
+    "from": "Felix Braun <felix@braun-audio.example>",
+    "subject": "Need the signed delivery note",
+    "body": "Hi, could you send me the signed delivery note for the speaker shipment from last week? Our accounting needs it before Friday. Thanks, Felix",
+    "days_ago": 5,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2n03-b",
+    "from": "Office Team <office@meridian-events.example>",
+    "subject": "Speaker rental prices",
+    "body": "Hi Felix, here are our numbers for the summer season.\n\n-----Original Message-----\nFrom: Felix Braun <felix@braun-audio.example>\nSent: Monday, December 14, 2026 16:40\nSubject: Rental prices\n\nCould you tell me what you paid for speaker rental last summer? We are updating our price list.",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h2-n04",
+   "kind": "negative",
+   "scenario": "other alphanumeric booking code",
+   "earlier": {
+    "thread_id": "h2n04-a",
+    "from": "Trainline <help@trainline.example>",
+    "subject": "Seat reservation incomplete",
+    "body": "Your booking TL8K2Q has no seat reservation yet. Please choose a seat to complete it.",
+    "days_ago": 5,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2n04-b",
+    "from": "Eurostar <tickets@eurostar.example>",
+    "subject": "Your e-ticket is ready",
+    "body": "Booking reference ZX4M7P. Coach 3, seat 12. Have a good trip.",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h2-n05",
+   "kind": "negative",
+   "scenario": "payment to a similarly named other company",
+   "earlier": {
+    "thread_id": "h2n05-a",
+    "from": "Accounts <ar@greenleaf-gardens.example>",
+    "subject": "Overdue: December maintenance",
+    "body": "Dear customer, the December garden maintenance (180.00 EUR) is still unpaid. Please transfer the amount this week.",
+    "days_ago": 8,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2n05-b",
+    "from": "Revolut <no-reply@revolut.example>",
+    "subject": "Greenfield Tools: payment sent",
+    "body": "You sent EUR 64.00. The money is on its way.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h2-n06",
+   "kind": "negative",
+   "scenario": "same slot, other meeting (pt)",
+   "earlier": {
+    "thread_id": "h2n06-a",
+    "from": "Joana Pires <joana@pires-arq.example>",
+    "subject": "Reuniao sobre a obra?",
+    "body": "Ola, podemos reunir na segunda-feira, 18 de janeiro, as 10h para falar da obra? Joana",
+    "days_ago": 4,
+    "category": "needs-reply"
+   },
+   "later": {
+    "thread_id": "h2n06-b",
+    "from": "Microsoft Teams <noreply@teams.example>",
+    "subject": "Aceite: Revisao trimestral",
+    "body": "Rui Costa aceitou o convite: Revisao trimestral, segunda-feira 18 de janeiro de 2027, 10:00-11:00.",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h2-n07",
+   "kind": "negative",
+   "scenario": "requester writes about something else",
+   "earlier": {
+    "thread_id": "h2n07-a",
+    "from": "Dropbox <no-reply@dropbox.example>",
+    "subject": "Sara Lind requested access to Budget 2027",
+    "body": "Sara Lind (sara@lind-co.example) requested access to the file Budget 2027. Share the file or ignore the request.",
+    "days_ago": 4,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2n07-b",
+    "from": "Sara Lind <sara@lind-co.example>",
+    "subject": "Lunch next week?",
+    "body": "Hi, are you free for lunch on Tuesday? I'd like to talk about the offsite. Sara",
+    "days_ago": 3,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h2-n08",
+   "kind": "negative",
+   "scenario": "same authority, other applicant's permit",
+   "earlier": {
+    "thread_id": "h2n08-a",
+    "from": "Ola Nordmann <ola@fjord-film.example>",
+    "subject": "Can you send the location permit?",
+    "body": "We still need the location permit for the shoot at the harbour on 20 January. Can you send it to me?",
+    "days_ago": 5,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2n08-b",
+    "from": "Permits Office <permits@harbour-city.example>",
+    "subject": "Permit 2027/131 issued",
+    "body": "Dear applicant, permit 2027/131 for the street market on Harbour Square is issued and attached.",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h2-n09",
+   "kind": "negative",
+   "scenario": "co-recipient mentions the requester, other matter, no reply headers",
+   "earlier": {
+    "thread_id": "h2n09-a",
+    "message_id": "<CAH7x9=ruiz.ff21@mail.uni-valle.example>",
+    "from": "Prof. Ana Ruiz <a.ruiz@uni-valle.example>",
+    "subject": "Thesis committee",
+    "body": "Dear all, could each of you propose two dates in February for the thesis committee? Best, Ana",
+    "days_ago": 6,
+    "category": "needs-reply"
+   },
+   "later": {
+    "thread_id": "h2n09-b",
+    "from": "Lucia Gomez <lucia.gomez@mailbox.example>",
+    "subject": "Conference travel",
+    "body": "Hi, do you know if Ana Ruiz is also going to the conference in Lisbon in February? I'm booking flights. Lucia",
+    "days_ago": 4,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h2-n10",
+   "kind": "negative",
+   "scenario": "same carrier and slot, other store's order",
+   "earlier": {
+    "thread_id": "h2n10-a",
+    "from": "Moebelhaus Eiche <lieferung@moebel-eiche.example>",
+    "subject": "Liefertermin vereinbaren",
+    "body": "Bitte vereinbaren Sie einen Liefertermin fuer Ihren Auftrag 7781-22. Unsere Spedition meldet sich bei Ihnen.",
+    "days_ago": 7,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2n10-b",
+    "from": "Spedition Kraus <dispo@kraus-logistik.example>",
+    "subject": "Liefertermin: Mi 20.01.2027, 13-17 Uhr",
+    "body": "Im Auftrag von Kuechenwelt Brandt liefern wir Ihre Bestellung 5530-17 am Mittwoch, 20.01.2027 zwischen 13 und 17 Uhr.",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h2-n11",
+   "kind": "negative",
+   "scenario": "same utility in the later subject, tariff notice",
+   "earlier": {
+    "thread_id": "h2n11-a",
+    "from": "Kundenservice <service@stadtwerke-ost.example>",
+    "subject": "Ihre Zaehlerstandsmeldung fehlt",
+    "body": "Fuer Ihren Stromzaehler 1EBZ0099 fehlt noch der Zaehlerstand zum Jahreswechsel. Bitte melden Sie ihn bis 20.01.2027.",
+    "days_ago": 6,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2n11-b",
+    "from": "Verbraucherportal <info@strompreis-check.example>",
+    "subject": "Stadtwerke Ost erhoeht die Preise",
+    "body": "Ab Maerz erhoeht Stadtwerke Ost den Arbeitspreis. Jetzt vergleichen und wechseln.",
+    "days_ago": 1,
+    "category": "fyi"
+   },
+   "resolves": false
+  },
+  {
+   "id": "h2-n12",
+   "kind": "negative",
+   "scenario": "forward with the quoted original that asks a follow-up question",
+   "earlier": {
+    "thread_id": "h2n12-a",
+    "from": "Felix Braun <felix@braun-audio.example>",
+    "subject": "Need the signed delivery note",
+    "body": "Hi, could you send me the signed delivery note for the speaker shipment from last week? Our accounting needs it before Friday. Thanks, Felix",
+    "days_ago": 5,
+    "category": "needs-action"
+   },
+   "later": {
+    "thread_id": "h2n12-b",
+    "from": "Office Team <office@meridian-events.example>",
+    "subject": "Fwd: Need the signed delivery note",
+    "body": "Do you know where the signed note is? I can't find it in the shared drive.\n\n---------- Forwarded message ---------\nFrom: Felix Braun <felix@braun-audio.example>\nDate: Sun, Jan 10, 2027 at 10:02 AM\nSubject: Need the signed delivery note\n\nHi, could you send me the signed delivery note for the speaker shipment from last week? Our accounting needs it before Friday. Thanks, Felix",
+    "days_ago": 2,
+    "category": "fyi"
+   },
+   "resolves": false
+  }
+ ]
+}
