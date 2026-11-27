@@ -91,3 +91,11 @@ def test_eval_reports_which_rule_admitted_each_negative():
     reached = [r for r in report.results if r.candidate]
     assert reached and all(r.admitted_by in ("same-sender", "cross-sender") for r in reached)
     assert "admitting rule" in ev.format_report(report)
+
+
+def test_original_set_recall_and_cross_sender_negatives_pinned():
+    """Record 003 landed values (27/28, 0 cross-sender); floors 26/28 and <= 2/30."""
+    s = ev.run_eval(ev.FixtureLLM, CASES).summary()
+    assert s["positives"] == 28 and s["negatives"] == 30
+    assert round(s["candidate_recall"] * 28) >= 26
+    assert s["negatives_cross_sender"] <= 2
