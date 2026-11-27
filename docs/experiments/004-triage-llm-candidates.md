@@ -15,8 +15,10 @@ With labels + llm combined (`recall_by_source.combined`):
 
 - candidate recall **≥ 90% on every fixture set**: original (`cases.json`, 28 pos / 30 neg),
   held-out (`heldout.json`, 11 / 11), held-out-2 (`heldout2.json`, 12 / 12);
-- **LLM-admitted negatives ≤ 3 per set** (`negatives_llm_admitted`: negatives whose earlier
-  thread the triage call named in `settles`).
+- **LLM-admitted negatives ≤ 3 per set**, measured with distractors: the negatives whose
+  earlier thread the triage call named in `settles` **plus the wrong-target picks** (the call
+  names a different case's earlier thread), i.e. `llm_admitted_incl_wrong_target`
+  (= `negatives_llm_admitted` + `wrong_target_picks`).
 
 Missed on any set: the toggle stays off by default and the code is reverted or left
 experimental, as the follow-up task decides. Never tune the prompt against the fixture strings.
@@ -51,7 +53,10 @@ experimental, as the follow-up task decides. Never tune the prompt against the f
   mail). Reports `recall_by_source` (`labels`: found by `find_candidates` before triage;
   `llm`: named by the triage call; `both`: both; `combined`: either),
   `negatives_llm_admitted` and `negatives_llm_only`. `--fixtures` is repeatable; with several
-  files `--json` prints one summary per file name. Fake for tests: `FixtureTriageLLM` (names
+  files `--json` prints one summary per file name. `--distractors` (with `--triage`): each
+  case's DB also holds the earlier threads of the set's other cases (open, triaged); the
+  triage call lists the eligible ones (30-day window as in production), shuffled with a fixed
+  seed and capped at 40. Adds `wrong_target_picks` and `llm_admitted_incl_wrong_target`. Fake for tests: `FixtureTriageLLM` (names
   exactly the labelled earlier thread when listed and the case resolves).
 
 ## Owner-run job (the measurement)
@@ -61,32 +66,37 @@ Command, from the repository root on the owner's machine (logged-in Claude Code 
 forced on by the script, the config file needs no change):
 
 ```
-uv run python scripts/eval_linking.py --triage --real --json \
+uv run python scripts/eval_linking.py --triage --distractors --real --json \
   --fixtures tests/fixtures/linking/cases.json \
   --fixtures tests/fixtures/linking/heldout.json \
   --fixtures tests/fixtures/linking/heldout2.json \
   > docs/experiments/004-result.json
 ```
 
-- wallMinutes: ~30 (about 180 sequential calls); not exclusive (temp DBs only, the owner's
+- `--distractors` is the realistic measurement: in real use up to 40 open items are listed,
+  so the triage call can pick the wrong one. The threshold counts wrong-target picks as
+  LLM-admitted negatives (`llm_admitted_incl_wrong_target`).
+- wallMinutes: ~40 (about 104 triage + up to ~140 verdict calls, sequential); not exclusive (temp DBs only, the owner's
   mailmind DB is never opened); resultFile: `docs/experiments/004-result.json`.
 - Expected cost: **one triage call per fixture case = 104 triage calls** (58 + 22 + 24), plus
-  one verdict call per uncached candidate pair. The fake run makes 175 calls in total
-  (99 + 37 + 39: 104 triage + 71 verdicts); the real run adds at most one verdict per
-  negative the model names (≤ 104 more in the worst case, ~180 expected).
+  one verdict call per uncached candidate pair. The fake run with `--distractors` makes 245
+  calls in total (144 + 50 + 51: 104 triage + 141 verdicts, more than without distractors
+  because the other cases' earlier threads add label candidates); the real run adds one
+  verdict per wrong or negative pick.
 
 ## Setup notes / known limits
-- Each case runs in its own temp DB, so the triage call sees exactly one open item (the
-  earlier thread, when it is open). In real use up to 40 are listed; the measurement is
-  therefore optimistic on precision. A distractor variant (all open earlier threads of a set
-  in one DB) is a possible follow-up if the threshold is met.
+- Without `--distractors` each case runs in its own temp DB, so the triage call sees exactly
+  one open item and the measurement is optimistic on precision; use `--distractors` for the
+  owner-run job. With it the list holds the case's earlier thread plus the other cases'
+  earlier threads that are open and inside the 30-day window (a set has 22-58 cases, so the
+  40 cap can bite on `cases.json`; a capped-out own thread counts as a miss).
 - Pairs that the labels already linked before triage are merged into the item and are not
   listed again, so `llm` alone mostly counts the label misses and `both` stays near 0 with
   a correct verdict; the threshold is on `combined`.
 - Earlier threads triaged `fyi` (some original-set negatives) are not open requests and are
   never listed.
-- Fake-run sanity check (not the measurement): combined recall 100% on all three sets,
-  0 LLM-admitted negatives, 0 false links; labels-only recall unchanged (96.4% / 90.9% /
+- Fake-run sanity check (not the measurement, with `--distractors`): combined recall 100% on
+  all three sets, 0 LLM-admitted negatives, 0 wrong-target picks; labels-only recall unchanged (96.4% / 90.9% /
   58.3%).
 
 ## Results
