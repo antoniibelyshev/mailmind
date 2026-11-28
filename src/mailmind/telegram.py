@@ -139,15 +139,22 @@ class TelegramClient:
             payload["text"] = text
         self.call("answerCallbackQuery", payload)
 
-    def edit_message_text(self, chat_id: int | str, message_id: int, html_text: str) -> None:
-        """Replace a message's text; no reply_markup is sent, so its buttons are removed."""
-        self.call(
-            "editMessageText",
-            {
-                "chat_id": chat_id,
-                "message_id": message_id,
-                "text": html_text[:MAX_MESSAGE_CHARS],
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-            },
-        )
+    def edit_message_text(
+        self,
+        chat_id: int | str,
+        message_id: int,
+        html_text: str,
+        *,
+        reply_markup: dict | None = None,
+    ) -> None:
+        """Replace a message's text; without `reply_markup` its buttons are removed."""
+        payload: dict = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "text": html_text[:MAX_MESSAGE_CHARS],
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        self.call("editMessageText", payload)
