@@ -8,6 +8,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
+from . import links
 from .links import members_of
 from .triage import is_vip
 
@@ -56,6 +57,54 @@ def mark_done(conn: sqlite3.Connection, thread_id: str, done: bool = True) -> di
     if len(members) > 1:
         out["linked_threads"] = members
     return out
+
+
+def reopen(conn: sqlite3.Connection, thread_id: str) -> dict[str, Any]:
+    """Undo an auto-close (design note §5), or reopen a done item. Local only.
+
+    For each auto-closed thread of `thread_id`'s item: the pair (closed thread, the later
+    thread that closed it) is stored as 'unlinked' (split, never linked or closed again), the
+    auto-close fields are cleared, the threads of the former item are reopened (done=0) and
+    the closed thread's item goes back to triage. Without an auto-close it is mark_done(False).
+    """
+    if not _thread_exists(conn, thread_id):
+        return {"error": f"no thread with id {thread_id!r}"}
+    members = members_of(conn, thread_id)
+    marks = ",".join("?" * len(members))
+    closed = conn.execute(
+        f"SELECT id, auto_closed_by FROM threads WHERE id IN ({marks}) "
+        "AND auto_closed_by IS NOT NULL ORDER BY id",
+        members,
+    ).fetchall()
+    if not closed:
+        return mark_done(conn, thread_id, False)
+    reopened = set(members)
+    for tid, by in closed:
+        if by in links.group_of(conn, tid):
+            links.unlink(conn, tid, by)  # stores 'unlinked', splits, re-triages both items
+        else:
+            links.store_verdict(conn, tid, by, "unlinked", None, "reopened by owner")
+        reopened.update(links.members_of(conn, tid))
+    with conn:
+        conn.executemany(
+            "UPDATE threads SET done = 0, snoozed_until = NULL WHERE id = ?",
+            [(m,) for m in sorted(reopened)],
+        )
+        conn.executemany(
+            "UPDATE threads SET auto_closed_by = NULL, auto_closed_at = NULL, "
+            "auto_close_reason = NULL, auto_close_notified_at = NULL WHERE id = ?",
+            [(tid,) for tid, _ in closed],
+        )
+        conn.executemany(
+            "UPDATE threads SET triaged_at = NULL WHERE id = ?",
+            [(links.canonical_of(conn, tid),) for tid, _ in closed],
+        )
+    return {
+        "ok": True,
+        "id": thread_id,
+        "reopened": [tid for tid, _ in closed],
+        "unlinked": [[tid, by] for tid, by in closed],
+    }
 
 
 def _parse_until(value: str) -> int:

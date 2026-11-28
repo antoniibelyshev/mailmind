@@ -118,6 +118,33 @@ MIGRATIONS: list[str] = [
     CREATE INDEX idx_thread_links_linked ON thread_links(linked_thread_id);
     """,
     "ALTER TABLE messages ADD COLUMN attachments TEXT;",
+    # Auto-close (design note §6): verdict 'resolved' (related + the later mail settles the
+    # earlier request) needs a rebuilt CHECK; existing links are copied unchanged.
+    """
+    CREATE TABLE thread_links_new (
+        thread_id TEXT NOT NULL,
+        linked_thread_id TEXT NOT NULL,
+        verdict TEXT NOT NULL
+            CHECK (verdict IN ('related', 'resolved', 'unrelated', 'unlinked')),
+        confidence REAL,
+        reason TEXT,
+        sig TEXT,
+        assessed_at INTEGER NOT NULL,
+        PRIMARY KEY (thread_id, linked_thread_id),
+        CHECK (thread_id < linked_thread_id)
+    );
+    INSERT INTO thread_links_new (thread_id, linked_thread_id, verdict, confidence, reason, sig,
+        assessed_at)
+        SELECT thread_id, linked_thread_id, verdict, confidence, reason, sig, assessed_at
+        FROM thread_links;
+    DROP TABLE thread_links;
+    ALTER TABLE thread_links_new RENAME TO thread_links;
+    CREATE INDEX idx_thread_links_linked ON thread_links(linked_thread_id);
+    ALTER TABLE threads ADD COLUMN auto_closed_by TEXT;
+    ALTER TABLE threads ADD COLUMN auto_closed_at INTEGER;
+    ALTER TABLE threads ADD COLUMN auto_close_reason TEXT;
+    ALTER TABLE threads ADD COLUMN auto_close_notified_at INTEGER;
+    """,
 ]
 
 

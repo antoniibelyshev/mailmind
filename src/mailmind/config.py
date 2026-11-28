@@ -81,10 +81,13 @@ EXAMPLE_CONFIG = """\
 # max_candidates = 5     # candidate threads checked per triaged thread (0 turns linking off)
 # shared_domains = ["mycorp-mail.com"]  # added to the built-in free-mail/ATS/bulk-mail list
 # llm_candidates = false  # experiment: triage also names which open request a new mail settles
+# auto_close = true             # mark a request done when a later mail settles it (local only)
+# auto_close_confidence = 0.85  # minimum confidence of Claude's "resolves" verdict to close
+# auto_close_window_days = 30   # only close requests at most this much older than the later mail
 
 [mcp]
 # Extra capabilities for `mailmind mcp` (the read-only base is always on). `--allow` replaces this.
-# "state": mark_done, snooze, set_sender_rule, unlink_thread (mailmind's local state only)
+# "state": mark_done, snooze, set_sender_rule, unlink_thread, reopen_thread (local state only)
 # "gmail": search_gmail (read-only live Gmail fetch; needs `mailmind auth`)
 # allow = ["state"]
 """
@@ -126,6 +129,9 @@ class Settings:
     link_max_candidates: int = 5
     link_shared_domains: tuple[str, ...] = DEFAULT_SHARED_DOMAINS
     link_llm_candidates: bool = False
+    link_auto_close: bool = True
+    link_auto_close_confidence: float = 0.85
+    link_auto_close_window_days: int = 30
     env_file: Path = field(default_factory=lambda: DEFAULT_CONFIG_PATH.expanduser().parent / "env")
 
     @property
@@ -289,6 +295,17 @@ def load_settings(
     llm_candidates = links.get("llm_candidates", defaults.link_llm_candidates)
     if not isinstance(llm_candidates, bool):
         raise ValueError(f"invalid [links] llm_candidates {llm_candidates!r}, expected true/false")
+    auto_close = links.get("auto_close", defaults.link_auto_close)
+    if not isinstance(auto_close, bool):
+        raise ValueError(f"invalid [links] auto_close {auto_close!r}, expected true/false")
+    close_conf = float(links.get("auto_close_confidence", defaults.link_auto_close_confidence))
+    if not 0 < close_conf <= 1:
+        raise ValueError(
+            f"invalid [links] auto_close_confidence {close_conf!r}, expected > 0 and <= 1"
+        )
+    close_days = int(links.get("auto_close_window_days", defaults.link_auto_close_window_days))
+    if close_days < 1:
+        raise ValueError(f"invalid [links] auto_close_window_days {close_days!r}, expected >= 1")
     extra_shared = links.get("shared_domains", ())
     if isinstance(extra_shared, str):
         extra_shared = [extra_shared]
@@ -319,5 +336,8 @@ def load_settings(
         link_shared_domains=DEFAULT_SHARED_DOMAINS
         + tuple(str(d).strip().lower().lstrip("@") for d in extra_shared if str(d).strip()),
         link_llm_candidates=llm_candidates,
+        link_auto_close=auto_close,
+        link_auto_close_confidence=close_conf,
+        link_auto_close_window_days=close_days,
         env_file=env_file,
     )

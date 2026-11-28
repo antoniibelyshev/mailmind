@@ -281,6 +281,16 @@ receipt). mailmind links such threads into one tracked item, but never by sender
    not changed. A new follow-up thread alerts once, like any new thread.
 5. Undo: `mailmind unlink THREAD [OTHER]` (or ask the assistant; MCP `unlink_thread` with the
    `state` capability) splits a wrong link; an unlinked pair is never linked again automatically.
+6. Auto-close: Claude also says whether the later mail *resolves* the earlier one (settles what
+   it asked of you: a calendar acceptance, a payment receipt, a "fixed" notice; never a reminder,
+   "still waiting", postponement, decline or another order/role). When the earlier thread is an
+   open needs-action/needs-reply item at most `[links] auto_close_window_days` (30) older, the
+   later mail is not yours, not noise and does not itself need action or a reply (such a mail
+   keeps the item open), and the confidence is at least
+   `[links] auto_close_confidence` (0.85), the earlier item is marked done locally (Gmail is not
+   touched) and linked to the later mail. `[links] auto_close = false` turns this off. Undo:
+   `mailmind reopen THREAD` (or the assistant / MCP `reopen_thread`) reopens it, re-triages it
+   and never closes or links that pair again.
 
 After upgrading, stored messages are labelled by the migration; threads of the last
 `window_days` are checked lazily, a batch per triage pass.
@@ -307,7 +317,7 @@ assistant:
 | Capability | Tools | Notes |
 | --- | --- | --- |
 | base (always) | `search_threads`, `get_thread`, `list_open_items`, `stats` | local database only |
-| `state` | + `mark_done`, `snooze`, `set_sender_rule`, `unlink_thread` | mailmind's local state only |
+| `state` | + `mark_done`, `snooze`, `set_sender_rule`, `unlink_thread`, `reopen_thread` | mailmind's local state only |
 | `gmail` | + `search_gmail` | read-only fetch of older mail into the local DB; needs a prior `mailmind auth`, otherwise the server refuses to start |
 
 Never exposed: `sync_now`, `send_digest`, triage, or anything that calls Claude or Telegram.

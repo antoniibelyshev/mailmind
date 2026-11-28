@@ -343,6 +343,7 @@ class TriageRun:
     failed: int = 0
     errors: list[tuple[str, str]] = field(default_factory=list)  # (thread id, message)
     named: dict[str, tuple[str, ...]] = field(default_factory=dict)  # thread id -> settles
+    closed: list[dict[str, Any]] = field(default_factory=list)  # links.auto_close results
 
     def reasons(self) -> list[tuple[str, int]]:
         """Distinct failure messages with counts, most frequent first."""
@@ -439,9 +440,13 @@ def triage_pending(
                 (now, canonical),
             )
         run.done += 1
+        if settings.link_max_candidates > 0:
+            # a 'resolved' link of this item may settle an earlier open request (local only)
+            run.closed += links.auto_close(conn, settings, members)
         if r.settles:
             # the named open items become candidates for the normal per-pair verdict; they
-            # are never closed here. A new link sends the merged item back to triage.
+            # are never closed here. A new link sends the merged item back to triage, where
+            # auto_close applies the close rule to a 'resolved' verdict.
             run.named[thread["id"]] = r.settles
             if links.refresh_links(conn, llm, settings, thread["id"], r.settles).linked:
                 new_canonical, _ = links.regroup(conn, thread["id"])
