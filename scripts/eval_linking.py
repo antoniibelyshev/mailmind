@@ -48,6 +48,7 @@ from pathlib import Path
 
 from mailmind import db, links, triage
 from mailmind.config import Settings
+from mailmind.llm import LLMError
 from mailmind.sync import upsert_message
 
 FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "linking" / "cases.json"
@@ -124,6 +125,61 @@ class FixtureTriageLLM(FixtureLLM):
         return out
 
 
+MAX_ERROR_RATE = 0.10  # --real: more failed calls than this share of a set's calls fails the run
+
+
+class CountingLLM:
+    """Wraps the shared real LLM for one case: counts calls and errors, re-raising errors
+    (links/triage swallow LLMError, so without this a dead login would look like a result)."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.calls = 0
+        self.errors = 0
+
+    def _count(self, fn, **kw):
+        self.calls += 1
+        try:
+            return fn(**kw)
+        except LLMError:
+            self.errors += 1
+            raise
+
+    def complete_json(self, **kw):
+        return self._count(self.inner.complete_json, **kw)
+
+    def chat(self, **kw):
+        return self._count(self.inner.chat, **kw)
+
+
+def preflight(llm, settings: Settings) -> None:
+    """One tiny real call; raises LLMError when the LLM is unusable (e.g. not logged in)."""
+    llm.complete_json(
+        model=settings.triage_model,
+        system="Reply with the JSON requested.",
+        user="Set ok to true.",
+        tool_name="preflight",
+        schema={
+            "type": "object",
+            "properties": {"ok": {"type": "boolean"}},
+            "required": ["ok"],
+        },
+    )
+
+
+def llm_failures(reports: dict) -> list[str]:
+    """Why a --real run is not trustworthy: per set, no LLM calls or too many failed ones."""
+    out = []
+    for name, r in reports.items():
+        s = r.summary()
+        calls, errs = s["llm_calls"], s["llm_errors"]
+        if calls == 0:
+            out.append(f"{name}: no LLM calls were made")
+        elif errs / calls > MAX_ERROR_RATE:
+            out.append(f"{name}: {errs} of {calls} LLM calls failed")
+    return out
+
+
 @dataclass
 class CaseResult:
     id: str
@@ -135,6 +191,7 @@ class CaseResult:
     would_close: bool = False
     closed: bool = False
     llm_calls: int = 0
+    llm_errors: int = 0
     labels: bool = False  # found by find_candidates (before triage, in --triage mode)
     llm: bool = False  # named by the triage call (--triage mode)
     wrong_targets: int = 0  # other cases' earlier threads the triage call named (--distractors)
@@ -168,6 +225,7 @@ class Report:
             "false_links": sum(r.linked for r in neg),
             "false_closes": sum(r.would_close or r.closed for r in neg),
             "llm_calls": sum(r.llm_calls for r in self.results),
+            "llm_errors": sum(r.llm_errors for r in self.results),
         }
         if self.triage:
             out["recall_by_source"] = {
@@ -284,6 +342,7 @@ def run_case(
         else:
             links.refresh_links(conn, llm, settings, late)
         res.llm_calls = getattr(llm, "calls", 0)
+        res.llm_errors = getattr(llm, "errors", 0)
         row = conn.execute(
             "SELECT verdict FROM thread_links WHERE thread_id = ? AND linked_thread_id = ?",
             tuple(sorted((e, late))),
@@ -334,7 +393,7 @@ def format_report(report: Report) -> str:
         f"(same-sender {s['negatives_same_sender']}, cross-sender {s['negatives_cross_sender']})",
         f"false links      : {s['false_links']}",
         f"false closes     : {s['false_closes']}",
-        f"LLM calls        : {s['llm_calls']}",
+        f"LLM calls        : {s['llm_calls']} ({s['llm_errors']} failed)",
         "",
         "missed positives (no candidate):",
     ]
@@ -389,8 +448,13 @@ def main(argv: list[str] | None = None) -> int:
         from mailmind.llm import make_llm
 
         settings = load_settings()
-        real = make_llm(settings)
-        factory = lambda case: real  # noqa: E731
+        try:
+            real = make_llm(settings)
+            preflight(real, settings)
+        except LLMError as exc:
+            print(f"error: real LLM preflight failed: {exc}", file=sys.stderr)
+            return 1
+        factory = lambda case: CountingLLM(real)  # noqa: E731
     else:
         factory = FixtureTriageLLM if args.triage else FixtureLLM
     reports = {}
@@ -402,6 +466,12 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(out[paths[0].name] if len(paths) == 1 else out, indent=1))
     else:
         print("\n\n".join(f"== {n}\n{format_report(r)}" for n, r in reports.items()))
+    if args.real:
+        problems = llm_failures(reports)
+        for msg in problems:
+            print(f"error: {msg}", file=sys.stderr)
+        if problems:
+            return 1
     return 0
 
 
