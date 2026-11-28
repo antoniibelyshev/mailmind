@@ -234,3 +234,49 @@ def test_main_triage_distractors_json(capsys):
     assert ev.main(["--triage", "--distractors", "--json", "--fixtures", str(HELD2)]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["wrong_target_picks"] == 0 and "llm_admitted_incl_wrong_target" in out
+
+
+class _DeadLLM:
+    def complete_json(self, **kw):
+        raise ev.LLMError("Claude Code is not logged in")
+
+
+def _patch_real(monkeypatch, llm):
+    import mailmind.config as cfg
+    import mailmind.llm as mllm
+
+    monkeypatch.setattr(cfg, "load_settings", lambda *a, **k: ev.Settings())
+    monkeypatch.setattr(mllm, "make_llm", lambda settings: llm)
+
+
+def test_real_preflight_failure_exits_nonzero(monkeypatch, capsys):
+    _patch_real(monkeypatch, _DeadLLM())
+    assert ev.main(["--real", "--json", "--fixtures", str(HELD2)]) == 1
+    cap = capsys.readouterr()
+    assert "not logged in" in cap.err and cap.out == ""
+
+
+def test_real_run_with_failing_calls_exits_nonzero(monkeypatch, capsys):
+    class FlakyLLM(ev.FixtureLLM):  # preflight passes, every real call fails
+        def __init__(self):
+            self.ok = True
+
+        def complete_json(self, **kw):
+            if kw["tool_name"] == "preflight":
+                return {"ok": True}
+            raise ev.LLMError("boom")
+
+    _patch_real(monkeypatch, FlakyLLM())
+    assert ev.main(["--real", "--json", "--fixtures", str(HELD2)]) == 1
+    cap = capsys.readouterr()
+    assert json.loads(cap.out)["llm_errors"] > 0
+    assert "LLM calls failed" in cap.err
+
+
+def test_llm_failures_thresholds():
+    def rep(calls, errors):
+        return ev.Report([ev.CaseResult("a", "positive", "", llm_calls=calls, llm_errors=errors)])
+
+    assert ev.llm_failures({"s": rep(0, 0)})
+    assert ev.llm_failures({"s": rep(20, 3)})
+    assert not ev.llm_failures({"s": rep(20, 2)})
