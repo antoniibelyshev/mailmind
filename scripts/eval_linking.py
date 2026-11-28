@@ -288,7 +288,7 @@ def run_case(
             "SELECT verdict FROM thread_links WHERE thread_id = ? AND linked_thread_id = ?",
             tuple(sorted((e, late))),
         ).fetchone()
-        res.linked = row is not None and row[0] == "related"
+        res.linked = row is not None and row[0] in ("related", "resolved")
         res.would_close = res.linked and case["earlier"]["category"] in CLOSABLE
         done = conn.execute("SELECT done FROM threads WHERE id = ?", (e,)).fetchone()
         res.closed = bool(done and done[0])

@@ -13,7 +13,7 @@ import sys
 from collections.abc import Sequence
 from datetime import datetime
 
-from . import __version__, assistant, db, gmail, links, notify, runner, triage
+from . import __version__, assistant, db, gmail, links, notify, runner, state, triage
 from .bot import Bot
 from .config import (
     Settings,
@@ -162,6 +162,25 @@ def cmd_unlink(args: argparse.Namespace) -> int:
     for item in result["items"]:
         print("item: " + ", ".join(item))
     print("Unlinked; affected items are re-triaged on the next run.")
+    return 0
+
+
+def cmd_reopen(args: argparse.Namespace) -> int:
+    settings = load_settings(args.config)
+    conn = db.connect(settings.db_path)
+    try:
+        result = state.reopen(conn, args.thread_id)
+    finally:
+        conn.close()
+    if "error" in result:
+        print(f"error: {result['error']}", file=sys.stderr)
+        return 1
+    if result.get("unlinked"):
+        for tid, by in result["unlinked"]:
+            print(f"reopened {tid} (no longer closed by {by})")
+        print("Reopened; affected items are re-triaged on the next run.")
+    else:
+        print(f"reopened {args.thread_id}")
     return 0
 
 
@@ -358,6 +377,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_unlink.add_argument("thread_id", help="thread to detach from its linked item")
     p_unlink.add_argument("other_id", nargs="?", help="only split it from this thread")
     p_unlink.set_defaults(func=cmd_unlink)
+    p_reopen = sub.add_parser(
+        "reopen", help="undo an automatic close (never repeated for that pair) or reopen a thread"
+    )
+    p_reopen.add_argument("thread_id", help="the closed thread (or its linked item)")
+    p_reopen.set_defaults(func=cmd_reopen)
     p_digest = sub.add_parser("digest", help="print the daily digest (or send it to Telegram)")
     p_digest.add_argument("--send", action="store_true", help="send it to the Telegram chat")
     p_digest.set_defaults(func=cmd_digest)

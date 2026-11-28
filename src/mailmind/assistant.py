@@ -33,7 +33,8 @@ few targeted calls rather than broad ones. Keep the answer short.
 - Requests change LOCAL state only (Gmail is read-only and never modified): mark_done \
 ("mark X as done/handled"), snooze ("snooze X until Friday": pass an ISO date computed from \
 today), set_sender_rule ("treat sender Y as VIP / as noise", or clear), unlink_thread \
-("these are not the same matter": undo a merge of linked_threads). Find the thread id with \
+("these are not the same matter": undo a merge of linked_threads), reopen_thread ("that \
+was not settled": undo an automatic close, or reopen a done thread). Find the thread id with \
 search_threads first. If several threads match, ask which one. After each state change, \
 confirm in one sentence what you changed. sync_now and send_digest (when available) run a \
 sync/triage pass and send the digest to the chat.
@@ -139,6 +140,19 @@ STATE_TOOLS: list[dict[str, Any]] = [
                 "id": {"type": "string", "description": "thread to detach"},
                 "other_id": {"type": "string", "description": "optional: only split from this one"},
             },
+            "required": ["id"],
+        },
+    },
+    {
+        "name": "reopen_thread",
+        "description": (
+            "Reopen a thread: undo an automatic close (a later mail was judged to settle this "
+            "request) or reopen a done item. An undone close is never repeated for that pair "
+            "and the item is re-triaged. Local only."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {"id": {"type": "string"}},
             "required": ["id"],
         },
     },
@@ -392,6 +406,8 @@ def execute_tool(
         elif name == "unlink_thread":
             other = args.get("other_id")
             result = links.unlink(conn, str(args.get("id", "")), str(other) if other else None)
+        elif name == "reopen_thread":
+            result = state.reopen(conn, str(args.get("id", "")))
         elif name == "set_sender_rule":
             result = state.set_sender_rule(
                 conn, str(args.get("sender", "")), str(args.get("rule", ""))

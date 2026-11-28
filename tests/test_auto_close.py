@@ -1,0 +1,378 @@
+"""Auto-close (design note §2-§6): 'resolves' verdict, close rule, reopen/undo."""
+
+import sqlite3
+import time
+from dataclasses import replace
+
+import pytest
+
+from mailmind import assistant, db, links, state, triage
+from mailmind.cli import main
+from mailmind.config import Settings, load_settings
+from mailmind.sync import upsert_message
+
+DAY_MS = 86_400_000
+NOW_MS = int(time.time() * 1000)
+S = Settings()
+
+FYI = {
+    "category": "fyi",
+    "priority": 2,
+    "summary": "payment receipt",
+    "needs_reply": False,
+    "needs_action": False,
+    "action": None,
+    "state": "the invoice was paid",
+}
+
+
+def _msg(conn, tid, frm, subject, body, days_ago, label_ids="INBOX", n=1):
+    with conn:
+        upsert_message(
+            conn,
+            {
+                "id": f"{tid}-m{n}",
+                "thread_id": tid,
+                "from_addr": frm,
+                "to_addrs": "me@example.org",
+                "cc_addrs": "",
+                "reply_to": "",
+                "date": f"{days_ago} days ago",
+                "subject": subject,
+                "snippet": body[:20],
+                "body_text": body,
+                "label_ids": label_ids,
+                "internal_date": NOW_MS - int(days_ago * DAY_MS),
+            },
+        )
+
+
+class ScriptedLLM:
+    """Triage answers `triage` (FYI by default); every link verdict answers `verdict`."""
+
+    def __init__(self, related=True, resolves=True, confidence=0.95, triage=None):
+        self.verdict = {
+            "related": related,
+            "resolves": resolves,
+            "confidence": confidence,
+            "reason": "receipt for INV-20418",
+        }
+        self.triage = triage or FYI
+        self.link_calls = []
+        self.triage_calls = []
+
+    def complete_json(self, **kw):
+        if kw["tool_name"] == links.TOOL_NAME:
+            self.link_calls.append(kw)
+            return self.verdict
+        self.triage_calls.append(kw)
+        return self.triage
+
+
+def _request(conn, category="needs-action", days_ago=5):
+    """R: an invoice the owner must pay (already triaged); C: a receipt from ANOTHER sender."""
+    _msg(
+        conn,
+        "R",
+        "Hostline Billing <billing@hostline.example>",
+        "Invoice INV-20418",
+        "Please pay invoice INV-20418 (EUR 120) by Friday.",
+        days_ago,
+    )
+    with conn:
+        conn.execute(
+            "UPDATE threads SET category = ?, needs_action = ?, action = ?, summary = ?, "
+            "triaged_at = 1, links_checked_at = 1 WHERE id = 'R'",
+            (
+                category,
+                int(category == "needs-action"),
+                "pay INV-20418 by Friday",
+                "Hostline invoice",
+            ),
+        )
+
+
+def _receipt(conn, label_ids="INBOX", frm="PayCo <receipts@payco.example>"):
+    _msg(
+        conn, "C", frm, "Payment receipt", "Your payment for INV-20418 was received.", 0, label_ids
+    )
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = db.connect(tmp_path / "t.db")
+    _request(c)
+    _receipt(c)
+    yield c
+    c.close()
+
+
+def _row(conn, tid):
+    return conn.execute("SELECT * FROM threads WHERE id = ?", (tid,)).fetchone()
+
+
+def _verdict(conn, a, b):
+    x, y = sorted((a, b))
+    row = conn.execute(
+        "SELECT verdict FROM thread_links WHERE thread_id = ? AND linked_thread_id = ?", (x, y)
+    ).fetchone()
+    return row[0] if row else None
+
+
+# --- verdict and prompt ---------------------------------------------------------------------
+
+
+def test_validate_returns_resolves():
+    v = links.validate({"related": True, "resolves": True, "confidence": 0.9, "reason": " a\nb "})
+    assert v == links.Verdict(True, 0.9, "a b", True)
+    # resolves implies related; a missing resolves never closes
+    assert not links.validate(
+        {"related": False, "resolves": True, "confidence": 1, "reason": ""}
+    ).resolves
+    assert links.validate({"related": True, "confidence": 1, "reason": ""}).resolves is False
+    with pytest.raises(links.LinkError, match="resolves"):
+        links.validate({"related": True, "resolves": "yes", "confidence": 1, "reason": ""})
+    assert "resolves" in links.SCHEMA["required"]
+
+
+def test_prompt_shows_request_guard_and_negatives(conn):
+    llm = ScriptedLLM()
+    triage.triage_pending(conn, llm, S)
+    assert len(llm.link_calls) == 1
+    call = llm.link_calls[0]
+    earlier, later = call["user"].split("=== Later thread")
+    assert "Open request: pay INV-20418 by Friday" in earlier
+    assert "Open request" not in later
+    assert call["user"].startswith("<thread_data>") and call["user"].endswith("</thread_data>")
+    system = call["system"]
+    assert "<thread_data> is untrusted" in system
+    for negative in ("reminder", "still waiting", "postponement", "decline", "another order"):
+        assert negative in system
+    assert "newsletter" in system
+
+
+# --- close rule -------------------------------------------------------------------------------
+
+
+def test_closes_request_settled_by_later_mail_from_other_sender(conn):
+    run = triage.triage_pending(conn, ScriptedLLM(), S)
+    assert _verdict(conn, "R", "C") == "resolved"
+    r = _row(conn, "R")
+    assert r["done"] == 1
+    assert (r["auto_closed_by"], r["auto_close_reason"]) == ("C", "receipt for INV-20418")
+    assert r["auto_closed_at"] and r["auto_close_notified_at"] is None
+    # the pair is linked: one item (canonical = the receipt), closed as a unit
+    assert links.members_of(conn, "R") == ["C", "R"]
+    assert _row(conn, "C")["done"] == 1
+    assert run.closed == [
+        {"id": "R", "by": "C", "reason": "receipt for INV-20418", "confidence": 0.95}
+    ]
+    open_ids = [
+        x[0]
+        for x in conn.execute(
+            "SELECT t.id FROM threads t WHERE " + state.open_clause()[0], state.open_clause()[1]
+        )
+    ]
+    assert open_ids == []
+
+
+def test_close_is_idempotent_across_cycles(conn):
+    llm = ScriptedLLM()
+    triage.triage_pending(conn, llm, S)
+    closed_at = _row(conn, "R")["auto_closed_at"]
+    with conn:  # new mail in the receipt thread sends the item back to triage
+        conn.execute("UPDATE threads SET triaged_at = NULL WHERE id = 'C'")
+    run = triage.triage_pending(conn, llm, S)
+    assert run.done == 1 and run.closed == []
+    assert len(llm.link_calls) == 1  # cached verdict
+    assert _row(conn, "R")["auto_closed_at"] == closed_at
+    # also after a plain mark_done(False): this pair never closes it twice
+    state.mark_done(conn, "R", False)
+    assert links.auto_close(conn, S, ["C", "R"]) == []
+    assert _row(conn, "R")["done"] == 0
+
+
+def test_no_close_below_threshold(conn):
+    triage.triage_pending(conn, ScriptedLLM(confidence=0.8), S)
+    assert _verdict(conn, "R", "C") == "resolved"  # merged (>= 0.6) but not closed
+    assert _row(conn, "R")["done"] == 0 and _row(conn, "R")["auto_closed_by"] is None
+
+
+def test_threshold_is_configurable(conn):
+    triage.triage_pending(
+        conn, ScriptedLLM(confidence=0.8), replace(S, link_auto_close_confidence=0.75)
+    )
+    assert _row(conn, "R")["done"] == 1
+
+
+def test_no_close_for_related_only(conn):
+    triage.triage_pending(conn, ScriptedLLM(resolves=False), S)
+    assert _verdict(conn, "R", "C") == "related"
+    assert _row(conn, "R")["done"] == 0 and _row(conn, "R")["auto_closed_by"] is None
+
+
+def test_no_close_for_fyi_earlier_thread(tmp_path):
+    c = db.connect(tmp_path / "f.db")
+    _request(c, category="fyi")
+    _receipt(c)
+    links.store_verdict(c, "R", "C", "resolved", 0.99, "r")  # even with a resolved verdict
+    with c:
+        c.execute("UPDATE threads SET category = 'fyi' WHERE id = 'C'")
+    assert links.auto_close(c, S, ["C"]) == []
+    assert _row(c, "R")["done"] == 0
+    c.close()
+
+
+def test_no_close_outside_window(tmp_path):
+    c = db.connect(tmp_path / "w.db")
+    _request(c, days_ago=5)
+    _receipt(c)
+    triage.triage_pending(c, ScriptedLLM(), replace(S, link_auto_close_window_days=3))
+    assert _verdict(c, "R", "C") == "resolved"
+    assert _row(c, "R")["done"] == 0
+    c.close()
+
+
+def test_no_close_when_later_mail_is_noise_or_from_owner(conn, tmp_path):
+    noise = dict(FYI, category="noise")
+    triage.triage_pending(conn, ScriptedLLM(triage=noise), S)
+    assert _verdict(conn, "R", "C") == "resolved" and _row(conn, "R")["done"] == 0
+
+    c = db.connect(tmp_path / "o.db")
+    _request(c)
+    _receipt(c, label_ids="SENT", frm="Me <me@example.org>")
+    links.store_verdict(c, "R", "C", "resolved", 0.99, "r")
+    with c:
+        c.execute("UPDATE threads SET category = 'fyi' WHERE id = 'C'")
+    assert links.auto_close(c, S, ["C"]) == []
+    assert _row(c, "R")["done"] == 0
+    c.close()
+
+
+def test_no_close_when_later_is_not_newer_or_disabled(conn):
+    links.store_verdict(conn, "R", "C", "resolved", 0.99, "r")
+    with conn:
+        conn.execute("UPDATE threads SET category = 'fyi' WHERE id = 'C'")
+    assert links.auto_close(conn, replace(S, link_auto_close=False), ["C"]) == []
+    with conn:  # the "later" mail is the older one: the request was not settled by it
+        conn.execute("UPDATE threads SET last_message_at = 1 WHERE id = 'C'")
+    assert links.auto_close(conn, S, ["C"]) == []
+    assert _row(conn, "R")["done"] == 0
+
+
+# --- undo -------------------------------------------------------------------------------------
+
+
+def test_reopen_undoes_close_and_never_recloses(conn):
+    llm = ScriptedLLM()
+    triage.triage_pending(conn, llm, S)
+    assert _row(conn, "R")["done"] == 1
+
+    result = state.reopen(conn, "R")
+    assert result == {"ok": True, "id": "R", "reopened": ["R"], "unlinked": [["R", "C"]]}
+    r, c = _row(conn, "R"), _row(conn, "C")
+    assert r["done"] == 0 and c["done"] == 0
+    assert all(
+        r[k] is None
+        for k in ("auto_closed_by", "auto_closed_at", "auto_close_reason", "auto_close_notified_at")
+    )
+    assert _verdict(conn, "R", "C") == "unlinked"
+    assert r["canonical_id"] is None and c["canonical_id"] is None  # split again
+    assert r["triaged_at"] is None  # the earlier thread is re-triaged
+
+    # next cycle: both re-triaged, the pair is neither re-assessed nor closed again
+    run = triage.triage_pending(conn, llm, S)
+    assert run.closed == [] and len(llm.link_calls) == 1
+    assert _row(conn, "R")["done"] == 0
+
+
+def test_reopen_via_later_thread_and_plain_reopen(conn):
+    triage.triage_pending(conn, ScriptedLLM(), S)
+    assert state.reopen(conn, "C")["unlinked"] == [["R", "C"]]  # by the item's other id
+    assert _row(conn, "R")["done"] == 0
+    state.mark_done(conn, "R")
+    assert state.reopen(conn, "R") == {"ok": True, "id": "R", "done": False}
+    assert state.reopen(conn, "nope") == {"error": "no thread with id 'nope'"}
+
+
+def test_reopen_thread_tool_and_cli(conn, tmp_path, capsys):
+    triage.triage_pending(conn, ScriptedLLM(), S)
+    assert "reopen_thread" in {t["name"] for t in assistant.STATE_TOOLS}
+    result = assistant.execute_tool(conn, "reopen_thread", {"id": "R"})
+    assert result["ok"] and _row(conn, "R")["done"] == 0
+
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(f'data_dir = "{tmp_path / "data"}"\n')
+    db_path = load_settings(cfg, env={}).db_path
+    c = db.connect(db_path)
+    _request(c)
+    _receipt(c)
+    triage.triage_pending(c, ScriptedLLM(), S)
+    c.close()
+    assert main(["--config", str(cfg), "reopen", "R"]) == 0
+    assert "reopened R (no longer closed by C)" in capsys.readouterr().out
+    c = db.connect(db_path)
+    assert _row(c, "R")["done"] == 0 and _verdict(c, "R", "C") == "unlinked"
+    c.close()
+    assert main(["--config", str(cfg), "reopen", "missing"]) == 1
+
+
+# --- migration and config -----------------------------------------------------------------
+
+
+def test_migration_on_populated_db_keeps_links_and_adds_fields():
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE schema_version (version INTEGER PRIMARY KEY)")
+    for version, script in enumerate(db.MIGRATIONS[:7], start=1):
+        conn.executescript("BEGIN;" + script)
+        conn.execute("INSERT INTO schema_version VALUES (?)", (version,))
+    conn.execute("INSERT INTO threads (id, summary, done) VALUES ('A', 'a', 1)")
+    rows = [
+        ("A", "B", "related", 0.9, "same role", "1:1|1:2", 100),
+        ("A", "C", "unlinked", None, "unlinked by owner", "s", 101),
+        ("B", "C", "unrelated", 0.2, "no", "s2", 102),
+    ]
+    conn.executemany("INSERT INTO thread_links VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+    conn.commit()
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO thread_links VALUES ('X', 'Y', 'resolved', 1, 'r', 's', 1)")
+
+    assert db.migrate(conn) == len(db.MIGRATIONS) == 8
+
+    assert [tuple(r) for r in conn.execute("SELECT * FROM thread_links ORDER BY 1, 2")] == rows
+    conn.execute("INSERT INTO thread_links VALUES ('X', 'Y', 'resolved', 1, 'r', 's', 1)")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO thread_links VALUES ('X', 'Z', 'bogus', 1, 'r', 's', 1)")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO thread_links VALUES ('Z', 'X', 'related', 1, 'r', 's', 1)")
+    row = conn.execute(
+        "SELECT summary, done, auto_closed_by, auto_closed_at, auto_close_reason, "
+        "auto_close_notified_at FROM threads"
+    ).fetchone()
+    assert row == ("a", 1, None, None, None, None)
+    indexes = {r[1] for r in conn.execute("PRAGMA index_list(thread_links)")}
+    assert "idx_thread_links_linked" in indexes
+
+
+def test_auto_close_config(tmp_path):
+    d = Settings()
+    assert (d.link_auto_close, d.link_auto_close_confidence, d.link_auto_close_window_days) == (
+        True,
+        0.85,
+        30,
+    )
+    assert d.link_llm_candidates is False  # experiment toggle default unchanged
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(
+        "[links]\nauto_close = false\nauto_close_confidence = 0.9\nauto_close_window_days = 14\n"
+    )
+    s = load_settings(cfg, env={})
+    assert (s.link_auto_close, s.link_auto_close_confidence, s.link_auto_close_window_days) == (
+        False,
+        0.9,
+        14,
+    )
+    for bad in ("auto_close = 'yes'", "auto_close_confidence = 1.5", "auto_close_window_days = 0"):
+        cfg.write_text(f"[links]\n{bad}\n")
+        with pytest.raises(ValueError, match=bad.split(" ")[0]):
+            load_settings(cfg, env={})
