@@ -32,9 +32,21 @@ def _act_remind(conn: sqlite3.Connection, settings: Settings, mail_id: str, now:
     return "Thread not found" if "error" in res else f"⏰ Reminded in {hours:g}h"
 
 
+UNDO_CODE = "u"
+
+
+def _act_undo(conn: sqlite3.Connection, settings: Settings, mail_id: str, now: datetime) -> str:
+    """Undo an auto-close: the same reopen as the assistant's reopen_thread tool."""
+    row = conn.execute("SELECT subject FROM threads WHERE id = ?", (mail_id,)).fetchone()
+    if row is None or "error" in state.reopen(conn, mail_id):
+        return "Thread not found"
+    return f"↩ Reopened: {' '.join((row['subject'] or '(no subject)').split())}"
+
+
 ACTIONS: dict[str, tuple[str, Callable[[sqlite3.Connection, Settings, str, datetime], str]]] = {
     "d": ("✓ Done", _act_done),
     "r": ("⏰ Remind later", _act_remind),
+    UNDO_CODE: ("↩ Undo", _act_undo),
 }
 
 
@@ -45,7 +57,21 @@ def action_keyboard(chat_thread_id: int) -> dict:
             [
                 {"text": label, "callback_data": f"{CALLBACK_PREFIX}:{code}:{chat_thread_id}"}
                 for code, (label, _) in ACTIONS.items()
+                if code != UNDO_CODE
             ]
+        ]
+    }
+
+
+def undo_keyboard(chat_thread_id: int, count: int) -> dict:
+    """One Undo button per close; 'a:u:<chat thread id>[:<index of the close>]'."""
+    label = ACTIONS[UNDO_CODE][0]
+    base = f"{CALLBACK_PREFIX}:{UNDO_CODE}:{chat_thread_id}"
+    if count == 1:
+        return {"inline_keyboard": [[{"text": label, "callback_data": base}]]}
+    return {
+        "inline_keyboard": [
+            [{"text": f"{label} {i + 1}", "callback_data": f"{base}:{i}"}] for i in range(count)
         ]
     }
 
@@ -93,8 +119,12 @@ def _eligible(
     conn: sqlite3.Connection, settings: Settings, held: bool, now: int | None = None
 ) -> list[tuple[sqlite3.Row, str | None]]:
     clause, params = state.open_clause(now)
+    # the mail that settled an auto-closed request is the confirmation: no alert of its own
     rows = conn.execute(
         "SELECT t.* FROM threads t WHERE t.triaged_at IS NOT NULL AND t.notified_at IS NULL "
+        "AND t.id NOT IN (SELECT auto_closed_by FROM threads WHERE auto_closed_by IS NOT NULL) "
+        "AND t.id NOT IN (SELECT c.canonical_id FROM threads c JOIN threads x "
+        "ON x.auto_closed_by = c.id WHERE c.canonical_id IS NOT NULL) "
         f"AND t.alert_held = ? AND {clause} ORDER BY t.priority DESC, t.last_message_at DESC",
         [int(held), *params],
     ).fetchall()
@@ -198,6 +228,71 @@ def send_alerts(
     return len(pending)
 
 
+def pending_closes(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Auto-closed threads not announced yet, oldest close first."""
+    return conn.execute(
+        "SELECT * FROM threads WHERE auto_closed_by IS NOT NULL "
+        "AND auto_close_notified_at IS NULL ORDER BY auto_closed_at, id"
+    ).fetchall()
+
+
+def _close_line(conn: sqlite3.Connection, r: sqlite3.Row) -> str:
+    who = escape(_who(state.latest_sender(conn, r["id"])))
+    lines = [f"<b>{escape(r['subject'] or '(no subject)')}</b>", f"Asked by {who}"]
+    if r["auto_close_reason"]:
+        lines.append(f"Why: {escape(r['auto_close_reason'])}")
+    return "\n".join(lines)
+
+
+def _send_closes(
+    conn: sqlite3.Connection,
+    client: Sender,
+    chat_id: str,
+    rows: list[sqlite3.Row],
+    title: str,
+    ts: int,
+) -> None:
+    """One message for all `rows` (its own chat thread of kind 'auto-close'), one Undo each.
+
+    Marks the closes announced only after the send succeeded."""
+    if len(rows) == 1:
+        head = f"✅ <b>{title}</b>\n"
+    else:
+        head = f"✅ <b>{title} ({len(rows)})</b>\n\n"
+    text = head + "\n\n".join(_close_line(conn, r) for r in rows)
+    context: dict = {
+        "mail_thread_ids": [r["id"] for r in rows],
+        "auto_closed": [
+            {"id": r["id"], "by": r["auto_closed_by"], "reason": r["auto_close_reason"]}
+            for r in rows
+        ],
+    }
+    if len(rows) == 1:
+        context["mail_thread_id"] = rows[0]["id"]
+        context["subject"] = rows[0]["subject"] or ""
+    chat_thread_id = _new_chat_thread(conn, "auto-close", context, ts)
+    ids = client.send_message(chat_id, text, reply_markup=undo_keyboard(chat_thread_id, len(rows)))
+    _record_messages(conn, chat_thread_id, list(ids or []))
+    with conn:
+        conn.executemany(
+            "UPDATE threads SET auto_close_notified_at = ? WHERE id = ?",
+            [(ts, r["id"]) for r in rows],
+        )
+
+
+def send_closes(
+    conn: sqlite3.Connection, settings: Settings, client: Sender, chat_id: str, now: datetime
+) -> int:
+    """Announce new auto-closes right away in one short message with an Undo button each.
+
+    Quiet hours hold them for the digest. Returns the number announced."""
+    rows = pending_closes(conn)
+    if not rows or in_quiet_hours(settings.quiet_hours, now):
+        return 0
+    _send_closes(conn, client, chat_id, rows, "Closed", int(now.timestamp()))
+    return len(rows)
+
+
 def _open_items(conn: sqlite3.Connection, col: str, now: int) -> list[sqlite3.Row]:
     clause, params = state.open_clause(now)
     return conn.execute(
@@ -218,6 +313,17 @@ def _section(
         out.append("• " + item.replace("\n", "\n   "))
     if len(rows) > limit:
         out.append(f"…and {len(rows) - limit} more")
+    return out + [""]
+
+
+def _closed_section(conn: sqlite3.Connection) -> list[str]:
+    rows = pending_closes(conn)
+    if not rows:
+        return []
+    out = [f"<b>Closed automatically ({len(rows)})</b>"]
+    for r in rows:
+        why = f" — {escape(r['auto_close_reason'])}" if r["auto_close_reason"] else ""
+        out.append(f"• {escape(r['subject'] or '(no subject)')}{why}")
     return out + [""]
 
 
@@ -253,6 +359,7 @@ def build_digest(
         *_section(conn, "Needs reply", reply),
         *_section(conn, "Needs action", action),
         *_section(conn, "Notable FYI", fyi),
+        *_closed_section(conn),
     ]
     return "\n".join(lines).strip(), [r["id"] for r, _ in held]
 
@@ -312,6 +419,9 @@ def send_digest(
         lines += [f"• {escape(r['subject'] or '(no subject)')}" for r in rest]
         _send_thread(conn, client, chat_id, "\n".join(lines), "digest-item", rest, ts)
     _mark_notified(conn, held_ids, ts)
+    closes = pending_closes(conn)
+    if closes:
+        _send_closes(conn, client, chat_id, closes, "Closed automatically", ts)
     if scheduled:
         with conn:
             conn.execute(

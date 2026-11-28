@@ -126,7 +126,15 @@ class Pipeline:
 
         self._guard("sync", result, do_sync)
         self._guard("triage", result, do_triage)
+
+        def do_closes() -> str:
+            if self.sender is None or self.chat_id is None:
+                return "Auto-close announcements skipped: Telegram is not configured."
+            n = notify.send_closes(conn, self.settings, self.sender, self.chat_id, self.clock())
+            return f"Auto-closes announced: {n}."
+
         self._guard("alerts", result, do_alerts)
+        self._guard("closes", result, do_closes)
         return result
 
     def digest_if_due(self) -> bool:

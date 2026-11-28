@@ -185,6 +185,16 @@ messages and the assistant knows which mail thread you mean, so "mark it done", 
 until Friday" or "what did they ask?" need no further naming; other threads' history is not
 mixed in. `mailmind digest` still prints the whole digest as one text.
 
+Auto-close: when a later mail settles an earlier request (for example a payment receipt for
+an invoice request), mailmind closes the request on its own and says so right after the cycle,
+in one short message: what was closed (subject, who asked) and why (the reason it found), with
+an **↩ Undo** button. Several closes in one cycle share one message with one Undo button each.
+Undo reopens the item, edits the message to say so and stops mailmind from closing that pair
+again. Reply to the message (for example "why?") to ask about it. The mail that caused the
+close sends no alert of its own. During `[notify] quiet_hours` nothing is sent; the next digest
+lists the closes under "Closed automatically" (with the reason and an Undo button). Both
+`mailmind run` and `mailmind tick` send announcements; buttons and replies work while `run` is live.
+
 CLI equivalents: `mailmind digest [--send]`, `mailmind sync`, `mailmind triage`, `mailmind ask`.
 
 ## Running: `run` vs cron

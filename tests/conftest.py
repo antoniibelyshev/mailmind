@@ -41,12 +41,14 @@ class FakeSender:
         self.ids: list[int] = []
         self.answers: list[tuple[str, str]] = []
         self.edits: list[tuple[int, str]] = []
+        self.edit_markups: list[dict | None] = []
 
     def answer_callback_query(self, callback_query_id, text=""):
         self.answers.append((callback_query_id, text))
 
-    def edit_message_text(self, chat_id, message_id, html_text):
+    def edit_message_text(self, chat_id, message_id, html_text, *, reply_markup=None):
         self.edits.append((message_id, html_text))
+        self.edit_markups.append(reply_markup)
 
     def send_message(self, chat_id, html_text, **kwargs):
         self.sent.append((str(chat_id), html_text))
