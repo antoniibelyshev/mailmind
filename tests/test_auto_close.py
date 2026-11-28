@@ -249,6 +249,30 @@ def test_no_close_when_later_mail_is_noise_or_from_owner(conn, tmp_path):
     c.close()
 
 
+@pytest.mark.parametrize("category", ["needs-action", "needs-reply"])
+def test_later_mail_that_itself_asks_stays_open(conn, category):
+    # "paid; please also sign X": the confirmation asks something new, so nothing is closed
+    asks = dict(
+        FYI,
+        category=category,
+        needs_action=category == "needs-action",
+        needs_reply=category == "needs-reply",
+        action="sign the contract",
+    )
+    run = triage.triage_pending(conn, ScriptedLLM(triage=asks), S)
+    assert _verdict(conn, "R", "C") == "resolved"  # still linked into one item
+    assert run.closed == []
+    for tid in ("R", "C"):
+        assert _row(conn, tid)["done"] == 0 and _row(conn, tid)["auto_closed_by"] is None
+    open_ids = [
+        x[0]
+        for x in conn.execute(
+            "SELECT t.id FROM threads t WHERE " + state.open_clause()[0], state.open_clause()[1]
+        )
+    ]
+    assert open_ids == ["C"]
+
+
 def test_no_close_when_later_is_not_newer_or_disabled(conn):
     links.store_verdict(conn, "R", "C", "resolved", 0.99, "r")
     with conn:

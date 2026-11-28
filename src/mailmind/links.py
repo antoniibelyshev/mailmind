@@ -1191,7 +1191,8 @@ def auto_close(
     2. the verdict is 'resolved' (related + resolves) with confidence >= [links]
        auto_close_confidence;
     3. the later thread is newer, its latest mail is not the owner's, and its item is
-       triaged and not noise;
+       triaged, not noise and not itself needs-action/needs-reply (a later mail that asks
+       something new stays open: the item is not closed, design §3);
     4. the pair was a candidate (verdicts are only ever stored for candidates);
     5. the pair was never undone ('unlinked' replaces the verdict, so it is never 'resolved'
        again) and never closed before (idempotent across cycles);
@@ -1243,8 +1244,8 @@ def auto_close(
                 "SELECT category FROM threads WHERE id = ?", (canonical_of(conn, later["id"]),)
             ).fetchone()
             category = head[0] if head else None
-        if category is None or category == "noise":
-            continue
+        if category is None or category == "noise" or category in CLOSABLE_CATEGORIES:
+            continue  # noise settles nothing; a later mail that itself asks stays open
         if owner_addrs is None:
             owner_addrs = owner_identity(conn)[0]
         if _from_owner(conn, later["id"], owner_addrs):
