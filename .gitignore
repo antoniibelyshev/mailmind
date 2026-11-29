@@ -24,3 +24,6 @@ chat*.log
 *.jsonl
 *.sqlite
 *.sqlite3
+
+# Owner goals and minions project config: never commit
+.minions/
