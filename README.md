@@ -368,3 +368,7 @@ uv run python scripts/check_publishable.py
 
 `tests/test_publishable.py` fails when a tracked doc or fixture holds an email address outside
 `.example` / `example.com` / `example.org` (short allowlist in the test).
+
+## License
+
+MIT, see [LICENSE](LICENSE).
