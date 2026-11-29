@@ -21,6 +21,7 @@ MAX_ITERATIONS = 8
 MAX_TOOL_CHARS = 6000
 MAX_LIMIT = 20
 MAX_BODY_CHARS = 1200
+MAX_BODY_CHARS_CAP = 50000
 MAX_THREAD_MESSAGES = 6
 MAX_HISTORY = 10
 GMAIL_MAX = 25
@@ -77,7 +78,16 @@ TOOLS: list[dict[str, Any]] = [
         "description": "Triage info and latest messages of one thread.",
         "input_schema": {
             "type": "object",
-            "properties": {"id": {"type": "string"}},
+            "properties": {
+                "id": {"type": "string"},
+                "max_body_chars": {
+                    "type": "integer",
+                    "description": (
+                        f"max characters kept per message body (default {MAX_BODY_CHARS}, "
+                        f"max {MAX_BODY_CHARS_CAP}; larger values are clamped)"
+                    ),
+                },
+            },
             "required": ["id"],
         },
     },
@@ -300,7 +310,17 @@ def search_threads(
     return [_brief(conn, r) for r in conn.execute(sql, params)]
 
 
-def get_thread(conn: sqlite3.Connection, id: str) -> dict[str, Any]:
+def get_thread(
+    conn: sqlite3.Connection, id: str, max_body_chars: int | None = None
+) -> dict[str, Any]:
+    if max_body_chars is None:
+        body_chars = MAX_BODY_CHARS
+    elif isinstance(max_body_chars, int) and not isinstance(max_body_chars, bool):
+        if max_body_chars < 1:
+            raise ValueError("max_body_chars must be an integer >= 1")
+        body_chars = min(max_body_chars, MAX_BODY_CHARS_CAP)
+    else:
+        raise ValueError("max_body_chars must be an integer >= 1")
     t = conn.execute("SELECT t.* FROM threads t WHERE id = ?", (id,)).fetchone()
     if t is None:
         return {"error": f"no thread with id {id!r}"}
@@ -324,7 +344,7 @@ def get_thread(conn: sqlite3.Connection, id: str) -> dict[str, Any]:
             "reply_to": m["reply_to"],
             "attachments": m["attachments"],
             "date": m["date"],
-            "body": _clip(m["body_text"] or m["snippet"], MAX_BODY_CHARS),
+            "body": _clip(m["body_text"] or m["snippet"], body_chars),
         }
         for m in reversed(rows)
     ]
@@ -432,7 +452,7 @@ def execute_tool(
                 args.get("limit"),
             )
         elif name == "get_thread":
-            result = get_thread(conn, str(args.get("id", "")))
+            result = get_thread(conn, str(args.get("id", "")), args.get("max_body_chars"))
         elif name == "list_open_items":
             result = list_open_items(conn, str(args.get("kind", "")))
         elif name == "stats":
@@ -453,7 +473,11 @@ def run_tool(
 ) -> str:
     """Execute one tool; errors become text for the model. Output is truncated and fenced."""
     result = execute_tool(conn, name, args, actions, gmail_search)
-    text = _clip(json.dumps(result, ensure_ascii=False, default=str), MAX_TOOL_CHARS)
+    text = json.dumps(result, ensure_ascii=False, default=str)
+    # explicit max_body_chars on get_thread asks for full bodies: skip the whole-result clip
+    # (still bounded by MAX_BODY_CHARS_CAP per message)
+    if not (name == "get_thread" and args.get("max_body_chars") is not None):
+        text = _clip(text, MAX_TOOL_CHARS)
     text = text.replace("</email_data>", "")
     return f"<email_data>{text}</email_data>"
 

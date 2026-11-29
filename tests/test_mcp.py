@@ -163,3 +163,39 @@ def test_serve_needs_no_api_key(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_server.anyio, "run", lambda fn: started.append(fn))
     mcp_server.serve(Settings(data_dir=tmp_path), ())
     assert len(started) == 1
+
+
+def _alert(conn, n=10):
+    body = "\n".join(
+        f"Job {i}: https://www.linkedin.com/comm/jobs/view/{1000 + i}?trk=x " + "pad " * 270
+        for i in range(n)
+    )
+    assert len(body) > 11000
+    add_thread(conn, "li", subject="Job alert", sender="jobs@linkedin.com")
+    conn.execute("UPDATE messages SET body_text = ? WHERE thread_id = 'li'", (body,))
+    conn.commit()
+
+
+def test_get_thread_max_body_chars_returns_all_alert_links(conn):
+    _alert(conn)
+
+    async def fn(client):
+        full = await client.call_tool("get_thread", {"id": "li", "max_body_chars": 20000})
+        dflt = await client.call_tool("get_thread", {"id": "li"})
+        return full, dflt
+
+    full, dflt = run(conn, (), fn)
+    assert json.loads(full.content[0].text)["messages"][0]["body"].count("/jobs/view/") == 10
+    assert len(json.loads(dflt.content[0].text)["messages"][0]["body"]) < 1300
+    via_tool = assistant.run_tool(conn, "get_thread", {"id": "li", "max_body_chars": 20000})
+    assert via_tool.count("/jobs/view/") == 10
+    assert assistant.run_tool(conn, "get_thread", {"id": "li"}).count("/jobs/view/") < 10
+
+
+def test_get_thread_max_body_chars_clamped_and_validated(conn):
+    _alert(conn)
+    assert len(assistant.get_thread(conn, "li", 10**9)["messages"][0]["body"]) > 11000
+    for bad in (0, -5, "10", 1.5, True):
+        assert "error" in assistant.execute_tool(
+            conn, "get_thread", {"id": "li", "max_body_chars": bad}
+        )
