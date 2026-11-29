@@ -73,6 +73,10 @@ uv run python scripts/eval_linking.py --triage --distractors --real --json \
   > docs/experiments/004-result.json
 ```
 
+- **Privacy rule:** the result records only aggregate numbers (counts and rates). Never
+  copy subjects, senders or bodies from the owner's mail into the result, this record or
+  any commit. `docs/experiments/*-result*.json` is gitignored; commit only a hand-written
+  summary of the aggregates.
 - `--distractors` is the realistic measurement: in real use up to 40 open items are listed,
   so the triage call can pick the wrong one. The threshold counts wrong-target picks as
   LLM-admitted negatives (`llm_admitted_incl_wrong_target`).
