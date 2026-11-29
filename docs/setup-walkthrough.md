@@ -149,4 +149,4 @@ All set.
 rewritten and no prompt appears.
 
 Manual reference for each step (config keys, Gmail and Claude details, `run` vs cron) is in
-the [README](../README.md).
+[guide.md](guide.md).

@@ -8,7 +8,7 @@ from conftest import add_thread
 from mailmind import assistant, cli, gmail, mcp_server
 from mailmind.config import Settings, load_settings, parse_mcp_allow
 
-BASE = {"search_threads", "get_thread", "list_open_items", "stats"}
+BASE = {"search_threads", "get_thread", "stats"}
 STATE = {"mark_done", "snooze", "set_sender_rule", "unlink_thread", "reopen_thread"}
 
 
@@ -82,7 +82,7 @@ def test_unknown_thread_and_bad_input_are_tool_errors(seeded):
     async def fn(client):
         return [
             await client.call_tool("get_thread", {"id": "nope"}),
-            await client.call_tool("list_open_items", {"kind": "bogus"}),
+            await client.call_tool("search_threads", {"open_for": "bogus"}),
             await client.call_tool("get_thread", {"id": "t1"}),  # server still alive
         ]
 

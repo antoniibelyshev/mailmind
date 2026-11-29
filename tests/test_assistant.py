@@ -126,7 +126,7 @@ def test_run_tool_truncates_fences_and_reports_errors(conn):
 
 def test_ask_runs_tool_loop_to_answer(conn):
     llm = ScriptedLLM(
-        call("list_open_items", kind="reply"),
+        call("search_threads", open_for="reply"),
         ChatTurn(text="Reply to: Contract, Bob <bob@acme.com>, 2027-01-15."),
     )
     out = assistant.ask(
@@ -337,3 +337,10 @@ def test_get_thread_returns_cc_reply_to_and_attachments(conn):
         "r@y.com",
         "a.pdf (application/pdf)",
     )
+
+
+def test_search_threads_open_for_replaces_list_open_items(conn):
+    assert "list_open_items" not in {t["name"] for t in assistant.TOOLS}
+    out = assistant.execute_tool(conn, "search_threads", {"open_for": "reply"})
+    assert [r["id"] for r in out] == [r["id"] for r in assistant.list_open_items(conn, "reply")]
+    assert "error" in assistant.execute_tool(conn, "search_threads", {"open_for": "x"})

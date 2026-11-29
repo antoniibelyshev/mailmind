@@ -665,7 +665,7 @@ def test_service_unsupported_platform_prints_manual_instructions(tmp_path):
     assert not step.is_done(ctx)
     out = step.run(ctx)
     assert out.ok and out.skipped
-    assert "mailmind tick" in ctx.io.text and "--config" in ctx.io.text
+    assert "run" in ctx.io.text and "--config" in ctx.io.text
     assert runner.calls == []
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import getpass
 import html
 import logging
 import os
@@ -13,7 +12,7 @@ import sys
 from collections.abc import Sequence
 from datetime import datetime
 
-from . import __version__, assistant, db, gmail, links, notify, runner, state, triage
+from . import __version__, assistant, db, gmail, links, notify, runner, state
 from .bot import Bot
 from .config import (
     Settings,
@@ -22,7 +21,6 @@ from .config import (
     resolve_config_path,
 )
 from .llm import LLM, LLMError, make_llm
-from .setup import Outcome
 from .telegram import TelegramClient, TelegramError
 
 
@@ -82,8 +80,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
             f"{result.changed_threads} new threads (never alerted)"
         )
         print(
-            f"Triage handles {settings.triage_batch_limit} threads per run: use "
-            "`mailmind triage --limit N` or the run loop to drain the rest."
+            f"Triage handles {settings.triage_batch_limit} threads per cycle: "
+            "`mailmind run` drains the rest."
         )
         return 0
     print(
@@ -91,24 +89,6 @@ def cmd_sync(args: argparse.Namespace) -> int:
         f"{result.changed_threads} threads changed, {result.deleted} deleted"
     )
     return 0
-
-
-def cmd_triage(args: argparse.Namespace, llm: LLM | None = None) -> int:
-    settings = load_settings(args.config)
-    conn = db.connect(settings.db_path)
-    try:
-        if llm is None:
-            llm = make_llm(settings)
-        run = triage.triage_pending(conn, llm, settings, args.limit, stop_after_identical=2)
-    except LLMError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-    finally:
-        conn.close()
-    print(f"Triaged {run.done} thread(s), {run.failed} failed.")
-    for reason, n in run.reasons():
-        print(f"  {n}x {reason}", file=sys.stderr)
-    return 1 if run.failed and not run.done else 0
 
 
 def cmd_ask(args: argparse.Namespace, llm: LLM | None = None) -> int:
@@ -125,27 +105,6 @@ def cmd_ask(args: argparse.Namespace, llm: LLM | None = None) -> int:
         return 1
     finally:
         conn.close()
-    return 0
-
-
-def cmd_list(args: argparse.Namespace) -> int:
-    settings = load_settings(args.config)
-    conn = db.connect(settings.db_path)
-    sql = (
-        "SELECT * FROM threads WHERE triaged_at IS NOT NULL AND category IS NOT NULL "
-        "AND canonical_id IS NULL"  # threads merged into a linked item show as that item
-    )
-    params: list[str] = []
-    if args.category:
-        sql += " AND category = ?"
-        params.append(args.category)
-    sql += " ORDER BY priority DESC, last_message_at DESC"
-    for r in conn.execute(sql, params):
-        print(f"[P{r['priority']}] {r['category']:<12} {r['subject'] or '(no subject)'}")
-        print(f"    {r['summary']}")
-        if r["action"]:
-            print(f"    action: {r['action']}")
-    conn.close()
     return 0
 
 
@@ -189,7 +148,7 @@ def _telegram_client(settings: Settings, need_chat: bool = True) -> TelegramClie
     sec = settings.secrets
     if not sec.telegram_token or (need_chat and not sec.telegram_chat_id):
         needed = "MAILMIND_TELEGRAM_TOKEN" + (" and MAILMIND_TELEGRAM_CHAT_ID" if need_chat else "")
-        print(f"error: {needed} must be set (see README, Telegram setup)", file=sys.stderr)
+        print(f"error: {needed} must be set (run `mailmind init`)", file=sys.stderr)
         return None
     return TelegramClient(sec.telegram_token)
 
@@ -217,57 +176,6 @@ def cmd_digest(args: argparse.Namespace) -> int:
     finally:
         conn.close()
     return 0
-
-
-def cmd_telegram_setup(args: argparse.Namespace) -> int:
-    from .setup import IO, Context, find_telegram_chat, save_telegram
-
-    # lambdas look the functions up at call time (so tests can patch them)
-    io = IO(
-        input=lambda p: input(p),
-        getpass=lambda p: getpass.getpass(p),
-        print=lambda t: print(t),
-        isatty=lambda: sys.stdin.isatty(),
-    )
-    ctx = Context(
-        resolve_config_path(args.config, os.environ),
-        io=io,
-        telegram_client=lambda token: TelegramClient(token),
-    )
-    settings = ctx.settings()
-    link = find_telegram_chat(ctx, settings, args.wait)
-    if isinstance(link, Outcome):
-        print(f"error: {link.message}", file=sys.stderr)
-        if link.fix:
-            print(f"fix: {link.fix}", file=sys.stderr)
-        return 1
-    if link.chat_id is None:
-        print("Several chats seen; set MAILMIND_TELEGRAM_CHAT_ID to the one to use.")
-        return 0
-    env_file = settings.env_file
-    if sys.stdin.isatty():
-        answer = ctx.ask(f"Save the token and chat id {link.chat_id} to {env_file}? [Y/n] ")
-        if answer.lower() not in ("", "y", "yes"):
-            print(f"Not saved. Set MAILMIND_TELEGRAM_CHAT_ID={link.chat_id} yourself.")
-            return 0
-    save_telegram(settings, link)
-    print(f"Saved MAILMIND_TELEGRAM_TOKEN and MAILMIND_TELEGRAM_CHAT_ID to {env_file} (mode 0600).")
-    return 0
-
-
-def cmd_tick(args: argparse.Namespace) -> int:
-    settings = load_settings(args.config)
-    conn = db.connect(settings.db_path)
-    try:
-        client = _telegram_client(settings) if settings.secrets.telegram_token else None
-        if client is None:
-            print("warning: Telegram not configured; alerts and digest skipped", file=sys.stderr)
-        chat_id = settings.secrets.telegram_chat_id if client else None
-        result = runner.build_pipeline(settings, conn, client, chat_id).tick()
-    finally:
-        conn.close()
-    print(result.summary())
-    return 1 if result.failed else 0
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -362,15 +270,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="also pull not-yet-stored mail of the last DAYS days for triage (no alerts)",
     )
     p_sync.set_defaults(func=cmd_sync)
-    p_triage = sub.add_parser("triage", help="classify untriaged threads with Claude")
-    p_triage.add_argument("--limit", type=int, help="max threads this run (default: config)")
-    p_triage.set_defaults(func=cmd_triage)
     p_ask = sub.add_parser("ask", help="ask a question about your stored mail")
     p_ask.add_argument("question")
     p_ask.set_defaults(func=cmd_ask)
-    p_list = sub.add_parser("list", help="print triaged threads")
-    p_list.add_argument("--category", choices=triage.CATEGORIES)
-    p_list.set_defaults(func=cmd_list)
     p_unlink = sub.add_parser(
         "unlink", help="undo a wrong merge of linked follow-up threads (never re-linked)"
     )
@@ -385,14 +287,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_digest = sub.add_parser("digest", help="print the daily digest (or send it to Telegram)")
     p_digest.add_argument("--send", action="store_true", help="send it to the Telegram chat")
     p_digest.set_defaults(func=cmd_digest)
-    p_setup = sub.add_parser(
-        "telegram-setup",
-        help="set up the Telegram bot: check the token, find the chat id, save both",
-    )
-    p_setup.add_argument("--wait", type=int, default=60, help="seconds to wait (default 60)")
-    p_setup.set_defaults(func=cmd_telegram_setup)
-    p_tick = sub.add_parser("tick", help="one-shot run for cron: sync, triage, alerts, digest")
-    p_tick.set_defaults(func=cmd_tick)
     p_run = sub.add_parser("run", help="long-running: sync loop, alerts, digest, Telegram chat")
     p_run.set_defaults(func=cmd_run)
     p_mcp = sub.add_parser("mcp", help="serve your mail to other agents as an MCP server (stdio)")
