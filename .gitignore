@@ -12,3 +12,15 @@ dist/
 token.json
 credentials.json
 .env
+
+# Local mailmind config/state and owner-run outputs on real mail: never commit
+config.toml
+*.toml.local
+token.json.*
+*-result.json
+*-result*.json
+*.real.json
+chat*.log
+*.jsonl
+*.sqlite
+*.sqlite3

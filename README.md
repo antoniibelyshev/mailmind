@@ -357,3 +357,14 @@ Claude Desktop (`claude_desktop_config.json`):
 
 `mailmind run` may write the same database at the same time; the server waits briefly on a busy
 database and commits its writes immediately.
+
+## Before publishing
+
+Scan the full git history for secrets (exits non-zero on a finding; also runs gitleaks if installed):
+
+```
+uv run python scripts/check_publishable.py
+```
+
+`tests/test_publishable.py` fails when a tracked doc or fixture holds an email address outside
+`.example` / `example.com` / `example.org` (short allowlist in the test).
