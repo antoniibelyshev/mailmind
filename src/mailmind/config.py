@@ -36,7 +36,7 @@ def parse_mcp_allow(values) -> tuple[str, ...]:
 
 EXAMPLE_CONFIG = """\
 # mailmind configuration. Secrets do NOT go here; set them as environment variables or in the
-# env file next to this file (KEY=value lines; `mailmind telegram-setup` writes it):
+# env file next to this file (KEY=value lines; `mailmind init` writes it):
 #   ANTHROPIC_API_KEY, MAILMIND_TELEGRAM_TOKEN, MAILMIND_TELEGRAM_CHAT_ID
 
 # Where the SQLite database and Gmail token live.

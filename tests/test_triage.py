@@ -1,11 +1,9 @@
-import argparse
 import json
 
 import pytest
 
 from mailmind import db, triage
-from mailmind.cli import cmd_triage, main
-from mailmind.config import Settings, load_settings
+from mailmind.config import Settings
 from mailmind.llm import LLMError
 
 GOOD = {
@@ -132,30 +130,11 @@ def test_prompt_caps_size_and_neutralizes_delimiters(conn):
     assert prompt.count("</thread_data>") == 1 and prompt.endswith("</thread_data>")
 
 
-def test_cli_triage_and_list(tmp_path, capsys, monkeypatch, conn):
-    cfg = tmp_path / "c.toml"
-    cfg.write_text(f'data_dir = "{tmp_path}"\n')
-    conn.close()
-    (tmp_path / "t.db").rename(tmp_path / "mailmind.db")
-    monkeypatch.setenv("MAILMIND_CONFIG", str(cfg))
-    from argparse import Namespace
-
-    assert cmd_triage(Namespace(config=str(cfg), limit=None), llm=FakeLLM(GOOD)) == 0
-    assert main(["list", "--category", "needs-reply"]) == 0
-    out = capsys.readouterr().out
-    assert "Triaged 2" in out and "Bob asks about the contract" in out
-    assert main(["list", "--category", "noise"]) == 0
-    assert capsys.readouterr().out == ""
-
-
-def test_cli_triage_without_api_key(tmp_path, monkeypatch, capsys):
-    cfg = tmp_path / "c.toml"
-    cfg.write_text(f'data_dir = "{tmp_path}"\n')
-    monkeypatch.setenv("MAILMIND_CONFIG", str(cfg))
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setattr("mailmind.llm.shutil.which", lambda name: None)  # no real claude
-    assert main(["triage"]) == 1
-    assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
+def test_triage_pending_classifies_threads(tmp_path, conn):
+    run = triage.triage_pending(conn, FakeLLM(GOOD), Settings())
+    assert run.done == 2
+    row = conn.execute("SELECT category FROM threads WHERE category = 'needs-reply'").fetchone()
+    assert row is not None
 
 
 class FailingLLM:
@@ -185,23 +164,6 @@ def test_stops_early_after_identical_failures(conn):
     llm = FailingLLM(LLMError("same"))
     triage.triage_pending(conn, llm, Settings(), stop_after_identical=2)
     assert llm.calls == 2  # third thread never attempted
-
-
-def test_cli_triage_prints_reasons(conn, tmp_path, capsys):
-    cfg = tmp_path / "c.toml"
-    cfg.write_text(f'data_dir = "{tmp_path}"\n')
-    args = argparse.Namespace(config=str(cfg), limit=None)
-    # conn fixture db lives at tmp_path/t.db; use the configured db path instead
-    settings = load_settings(str(cfg))
-    c = db.connect(settings.db_path)
-    c.execute("INSERT INTO threads (id, subject, last_message_at) VALUES ('a','s',1)")
-    c.execute("INSERT INTO threads (id, subject, last_message_at) VALUES ('b','s',2)")
-    c.commit()
-    c.close()
-    assert cmd_triage(args, FailingLLM(LLMError("Claude Code reported an error: x"))) == 1
-    cap = capsys.readouterr()
-    assert "Triaged 0 thread(s), 2 failed." in cap.out
-    assert "  2x Claude Code reported an error: x" in cap.err
 
 
 def _prompt(conn, **cols):

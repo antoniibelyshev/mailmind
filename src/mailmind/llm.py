@@ -375,5 +375,5 @@ def make_llm(
             raise LLMError(str(exc)) from None
     raise LLMError(
         "no Claude backend: set ANTHROPIC_API_KEY, or install Claude Code and log in "
-        '(run `claude` once; see README "Claude access")'
+        '(run `claude` once; see docs/guide.md "Claude access")'
     )

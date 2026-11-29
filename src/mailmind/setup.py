@@ -680,8 +680,8 @@ BASE_PATH = ("/usr/local/bin", "/usr/bin", "/bin")
 
 MANUAL_SERVICE = """\
 No background service is set up automatically on this platform ({platform}).
-Keep `{cmd}` running yourself (e.g. in a terminal multiplexer or your OS's service manager),
-or call `mailmind tick` every 10 minutes from a scheduler. See README, "Running: run vs cron".
+Keep `{cmd}` running yourself (e.g. in a terminal multiplexer or your OS's service manager).
+See docs/guide.md, "Running".
 """
 
 LINGER_NOTE = """\
@@ -827,7 +827,7 @@ class ServiceStep:
         if not mailmind:
             return failed(
                 "could not find the installed `mailmind` command on PATH",
-                "install it with `uv tool install --editable .` (see README, Install) and make "
+                "install it with `uv tool install --editable .` (see the README, Install) and make "
                 "sure ~/.local/bin is on PATH, then rerun mailmind init",
             )
         mailmind = os.path.abspath(mailmind)
