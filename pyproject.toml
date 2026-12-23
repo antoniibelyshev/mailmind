@@ -33,6 +33,8 @@ testpaths = ["tests"]
 line-length = 100
 target-version = "py312"
 src = ["src", "tests"]
+extend-exclude = ["src/mailmind/telegram_hub.py"]  # copied from telegram-hub (clients/python)
+force-exclude = true
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

@@ -18,6 +18,7 @@ from typing import Any
 
 from . import assistant, notify
 from .config import Settings
+from .hub import HubTelegram
 from .llm import LLM, LLMError
 from .telegram import TelegramClient, TelegramError, escape
 
@@ -147,7 +148,7 @@ class Bot:
         self,
         settings: Settings,
         conn: sqlite3.Connection,
-        client: TelegramClient,
+        client: TelegramClient | HubTelegram,
         chat_id: str,
         llm: LLM | None,
         sync_now: Callable[[], str],
@@ -218,11 +219,16 @@ class Bot:
             return
         data = cb.get("data")
         result = self._apply_action(data)
-        self.client.answer_callback_query(cb_id, result or "This action is no longer available.")
+        notice = result or "This action is no longer available."
+        shown = self.client.answer_callback_query(cb_id, notice)
+        if shown is False and not result:
+            self.reply(notice)
         message_id, text = message.get("message_id"), message.get("text")
         if result and isinstance(message_id, int):
             body = ""
-            if isinstance(text, str):
+            if isinstance(message.get("html"), str):  # from telegram-hub: already HTML
+                body = f"{message['html']}\n\n"
+            elif isinstance(text, str):
                 body = f"{_entities_to_html(text, message.get('entities'))}\n\n"
             kwargs: dict[str, Any] = {}
             if (remaining := self._other_undo_buttons(data, message)) is not None:

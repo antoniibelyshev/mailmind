@@ -20,6 +20,7 @@ from .config import (
     parse_mcp_allow,
     resolve_config_path,
 )
+from .hub import CHAT_ID, HubTelegram
 from .llm import LLM, LLMError, make_llm
 from .telegram import TelegramClient, TelegramError
 
@@ -143,14 +144,28 @@ def cmd_reopen(args: argparse.Namespace) -> int:
     return 0
 
 
-def _telegram_client(settings: Settings, need_chat: bool = True) -> TelegramClient | None:
-    """Client from MAILMIND_TELEGRAM_TOKEN; None (with a message) if it or the chat id is unset."""
+def _telegram_client(
+    settings: Settings, need_chat: bool = True
+) -> TelegramClient | HubTelegram | None:
+    """telegram-hub if configured, else a client from MAILMIND_TELEGRAM_TOKEN.
+
+    None (with a message) if that is not possible or the token or chat id is unset."""
+    if settings.telegram_hub_project:
+        try:
+            return HubTelegram.connect(settings.telegram_hub_project)
+        except TelegramError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return None
     sec = settings.secrets
     if not sec.telegram_token or (need_chat and not sec.telegram_chat_id):
         needed = "MAILMIND_TELEGRAM_TOKEN" + (" and MAILMIND_TELEGRAM_CHAT_ID" if need_chat else "")
         print(f"error: {needed} must be set (run `mailmind init`)", file=sys.stderr)
         return None
     return TelegramClient(sec.telegram_token)
+
+
+def _chat_id(settings: Settings) -> str | None:
+    return CHAT_ID if settings.telegram_hub_project else settings.secrets.telegram_chat_id
 
 
 def _plain(html_text: str) -> str:
@@ -166,7 +181,7 @@ def cmd_digest(args: argparse.Namespace) -> int:
             client = _telegram_client(settings)
             if client is None:
                 return 1
-            notify.send_digest(conn, settings, client, settings.secrets.telegram_chat_id, now)
+            notify.send_digest(conn, settings, client, _chat_id(settings), now)
             print("Digest sent.")
         else:
             print(_plain(notify.build_digest(conn, settings, now)[0]))
@@ -183,7 +198,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     client = _telegram_client(settings)
     if client is None:
         return 1
-    chat_id = settings.secrets.telegram_chat_id
+    chat_id = _chat_id(settings)
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )

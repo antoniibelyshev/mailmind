@@ -71,6 +71,9 @@ EXAMPLE_CONFIG = """\
 # quiet_hours = "22:00-07:00"   # hold alerts for the digest during this local-time window
 # remind_later_hours = 4        # the "Remind later" button snoozes the thread this long
 
+[telegram]
+# hub_project = "mailmind"   # use the bot of a local telegram-hub instead of a bot of its own
+
 [chat]
 # thread_idle_hours = 24   # a chat thread idle longer expires; replying to it starts a new one
 
@@ -125,6 +128,7 @@ class Settings:
     claude_path: str | None = None
     mcp_allow: tuple[str, ...] = ()
     chat_thread_idle_hours: float = 24
+    telegram_hub_project: str | None = None  # set: Telegram goes through telegram-hub
     link_window_days: int = 90
     link_max_candidates: int = 5
     link_shared_domains: tuple[str, ...] = DEFAULT_SHARED_DOMAINS
@@ -250,6 +254,9 @@ def load_settings(
     mcp = data.get("mcp", {})
     chat = data.get("chat", {})
     links = data.get("links", {})
+    hub_project = data.get("telegram", {}).get("hub_project") or None
+    if hub_project is not None and not isinstance(hub_project, str):
+        raise ValueError(f"invalid [telegram] hub_project {hub_project!r}, expected a name")
     env_file = env_file_path(cfg_path)
     file_env = read_env_file(env_file)  # fallback only: real environment variables win
 
@@ -331,6 +338,7 @@ def load_settings(
         claude_path=claude_path,
         mcp_allow=parse_mcp_allow(mcp.get("allow", ())),
         chat_thread_idle_hours=idle_hours,
+        telegram_hub_project=hub_project,
         link_window_days=window_days,
         link_max_candidates=max_candidates,
         link_shared_domains=DEFAULT_SHARED_DOMAINS
