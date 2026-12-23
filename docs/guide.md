@@ -88,6 +88,24 @@ and `quiet_hours = "22:00-07:00"`. Alerts are sent once per thread with priority
 `min_priority` or from a VIP sender; during quiet hours they are held and included in the next
 digest instead.
 
+### One bot for all your projects (telegram-hub)
+
+Instead of a bot of its own, mailmind can share the bot of a local telegram-hub, where it gets its
+own topic. With the hub set up and running:
+
+1. Register mailmind: `telegram-hub project add mailmind`.
+2. In `config.toml`, set `[telegram] hub_project = "mailmind"`.
+3. `mailmind restart`.
+
+The token and chat id variables are then not used; remove the line to go back to them. Chat,
+commands, buttons, alerts and the digest work as described below, with these differences:
+
+- Outside its topic, name mailmind: `/mailmind what needs a reply?`. The answer comes back there;
+  the digest always goes to the topic.
+- Each new message starts a thread, also inside the topic.
+- While Telegram is unreachable, alerts wait in the hub. A reply to one that waited longer than a
+  minute starts a new thread; its buttons work.
+
 ### Using the chat
 
 Telegram is the primary interface. Write plain language: questions ("what needs a reply?") and

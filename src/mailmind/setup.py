@@ -26,6 +26,7 @@ from typing import Any, Protocol
 
 from . import db
 from .config import EXAMPLE_CONFIG, Settings, load_settings, update_env_file
+from .hub import HubTelegram
 from .llm import LLMError, make_llm, parse_claude_command
 from .telegram import TelegramClient, TelegramError
 
@@ -622,7 +623,12 @@ class TelegramStep:
 
     def is_done(self, ctx: Context) -> bool:
         try:
-            sec = ctx.settings().secrets
+            settings = ctx.settings()
+            if settings.telegram_hub_project:
+                bot = HubTelegram.connect(settings.telegram_hub_project).get_me()
+                ctx.say(f"Telegram bot @{bot['username']}, through telegram-hub")
+                return True
+            sec = settings.secrets
             if not sec.telegram_token or not sec.telegram_chat_id:
                 return False
             bot = ctx.telegram_client(sec.telegram_token).get_me()
@@ -633,6 +639,16 @@ class TelegramStep:
 
     def run(self, ctx: Context) -> Outcome:
         settings = ctx.settings()
+        if settings.telegram_hub_project:
+            try:
+                HubTelegram.connect(settings.telegram_hub_project).get_me()
+            except TelegramError as exc:
+                return failed(
+                    str(exc),
+                    "check `telegram-hub status`, or remove [telegram] hub_project from the "
+                    "config file to use a bot of its own; then rerun mailmind init",
+                )
+            return ok("Telegram works through telegram-hub.")
         if not settings.secrets.telegram_token:
             ctx.say(BOTFATHER_WALKTHROUGH)
         link = find_telegram_chat(ctx, settings, ctx.telegram_wait)

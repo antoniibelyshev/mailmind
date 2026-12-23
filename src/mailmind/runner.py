@@ -15,6 +15,7 @@ from . import db, notify, triage
 from .bot import Bot
 from .config import Settings
 from .gmail import AuthError
+from .hub import HubTelegram
 from .llm import make_llm
 from .notify import Sender
 from .sync import SyncResult
@@ -248,7 +249,7 @@ class CycleWorker:
 def run_loop(
     bot: Bot,
     pipeline: Pipeline,
-    client: TelegramClient,
+    client: TelegramClient | HubTelegram,
     settings: Settings,
     *,
     sleep: Callable[[float], None] = time.sleep,
