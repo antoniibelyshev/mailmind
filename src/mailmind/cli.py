@@ -46,16 +46,30 @@ def _mailbox_settings(args: argparse.Namespace) -> Settings:
 
 
 def cmd_auth(args: argparse.Namespace) -> int:
-    from .gmail import AuthError, RestGmailClient, load_credentials
+    from .gmail import AuthError, RestGmailClient, load_credentials, try_client
 
     try:
         settings = _mailbox_settings(args)
-        creds = load_credentials(settings.credentials_file, settings.token_path, interactive=True)
+        creds = load_credentials(
+            settings.credentials_file,
+            settings.token_path,
+            interactive=True,
+            choose_account=bool(args.mailbox),
+        )
     except (AuthError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     if args.mailbox:  # the browser may be signed in to several accounts: show which one it was
         email = RestGmailClient.from_credentials(creds).profile_email()
+        main = try_client(load_settings(resolve_config_path(args.config, os.environ)))
+        if main is not None and main.profile_email() == email:
+            settings.token_path.unlink(missing_ok=True)
+            print(
+                f"error: {email} is the main mailbox; nothing saved. Run this again and choose "
+                "the other account.",
+                file=sys.stderr,
+            )
+            return 1
         print(f"Mailbox {args.mailbox}: {email}")
     print(f"Authorized (read-only). Token saved: {settings.token_path}")
     return 0

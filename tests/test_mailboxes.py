@@ -137,9 +137,10 @@ def test_auth_sync_and_mcp_use_the_mailbox_only(tmp_path, monkeypatch, capsys):
     cfg = write_config(tmp_path)
     tokens = []
     monkeypatch.setattr(
-        gmail, "load_credentials", lambda c, token, interactive: tokens.append(token)
+        gmail, "load_credentials", lambda c, token, interactive, **kw: tokens.append(token)
     )
     monkeypatch.setattr(gmail.RestGmailClient, "from_credentials", lambda creds: FakeGmail())
+    monkeypatch.setattr(gmail, "try_client", lambda settings: None)
     assert cli.main(["--config", str(cfg), "auth", "--mailbox", "flats"]) == 0
     assert "flats@example.com" in capsys.readouterr().out
     assert cli.main(["--config", str(cfg), "sync", "--mailbox", "nope"]) == 1
@@ -178,3 +179,19 @@ def test_auth_sync_and_mcp_use_the_mailbox_only(tmp_path, monkeypatch, capsys):
     assert thread["messages"][0]["links"] == LINKS
     assert "not been synced" in unsynced["error"]
     assert out[4].is_error and "cannot read mailbox" in refused["error"]
+
+
+def test_auth_refuses_the_main_account_for_a_mailbox(tmp_path, monkeypatch, capsys):
+    cfg = write_config(tmp_path)
+    token = load_settings(cfg, env={}).for_mailbox("flats").token_path
+
+    def fake_login(credentials_path, token_path, interactive, choose_account=False):
+        assert choose_account
+        gmail.save_token(token_path, "{}")
+
+    monkeypatch.setattr(gmail, "load_credentials", fake_login)
+    monkeypatch.setattr(gmail.RestGmailClient, "from_credentials", lambda creds: FakeGmail())
+    monkeypatch.setattr(gmail, "try_client", lambda settings: FakeGmail())
+    assert cli.main(["--config", str(cfg), "auth", "--mailbox", "flats"]) == 1
+    assert "is the main mailbox" in capsys.readouterr().err
+    assert not token.exists()

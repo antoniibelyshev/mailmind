@@ -33,8 +33,12 @@ class AuthError(Exception):
     pass
 
 
-def load_credentials(credentials_path: Path, token_path: Path, interactive: bool):
-    """Load cached token (refreshing it), or run the installed-app flow if `interactive`."""
+def load_credentials(
+    credentials_path: Path, token_path: Path, interactive: bool, choose_account: bool = False
+):
+    """Load cached token (refreshing it), or run the installed-app flow if `interactive`.
+
+    `choose_account` makes Google ask which account to use, even with one signed in."""
     from google.auth.exceptions import RefreshError
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
@@ -60,7 +64,8 @@ def load_credentials(credentials_path: Path, token_path: Path, interactive: bool
         if not credentials_path.is_file():
             raise AuthError(f"credentials file not found: {credentials_path}")
         flow = InstalledAppFlow.from_client_secrets_file(str(credentials_path), SCOPES)
-        creds = flow.run_local_server(port=0)
+        extra = {"prompt": "select_account consent"} if choose_account else {}
+        creds = flow.run_local_server(port=0, **extra)
     else:
         raise AuthError("not authorized; run `mailmind auth` first")
     save_token(token_path, creds.to_json())
