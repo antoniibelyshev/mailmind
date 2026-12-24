@@ -67,6 +67,24 @@ Triage handles `[triage] batch_limit` (default 20) threads per run, so
 
 **Revoked or expired token:** run `mailmind auth` again; it repeats the browser sign-in and replaces `token.json`. `mailmind run` logs the failure and keeps retrying until you do.
 
+### Extra mailboxes
+
+mailmind can sync more Gmail accounts, for example one that only receives alerts from a portal:
+
+```toml
+[[mailboxes]]
+name = "flats"
+```
+
+1. In the Google Cloud Console, add the new address as a test user of the same project.
+2. Run `mailmind auth --mailbox flats` and sign in with the new account. It prints the address it
+   was given access to; the token is separate from the main one.
+3. Run `mailmind restart`. Every cycle now syncs it too, after the main mailbox.
+
+Each extra mailbox has its own database in `<data_dir>/mailboxes/<name>/`. Its mail is only stored:
+no triage, alerts, digest or chat, and no Claude calls. Other agents read it over MCP with the
+`mailbox` argument. If its login expires, the main mailbox keeps working; `/sync` and the log say so.
+
 ## Telegram setup
 
 mailmind uses its own dedicated bot; do not reuse a token from anything else.

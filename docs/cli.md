@@ -9,6 +9,7 @@ Global options: `--config PATH` (env `MAILMIND_CONFIG`), `--version`. One comman
 | Upgrade after `git pull` | `mailmind restart` |
 | Recover a revoked Gmail token | `mailmind auth` (browser sign-in) |
 | Load older mail | `mailmind sync --backfill DAYS` (`run` triages it) |
+| Add another Gmail account ([guide](guide.md#extra-mailboxes)) | `mailmind auth --mailbox NAME`, `mailmind sync --mailbox NAME` |
 | Ask a question | `mailmind ask "question"` |
 | Print or send the digest | `mailmind digest [--send]` |
 | Undo a wrong merge / an automatic close | `mailmind unlink THREAD [OTHER]` / `mailmind reopen THREAD` |
@@ -75,6 +76,10 @@ Select capabilities with `mailmind mcp --allow state --allow gmail` (repeatable)
 (`[mcp] allow = ["state"]`); the flag replaces the config value. The default is the read-only base,
 and unknown capability names are an error. Tool failures (unknown thread id, bad input) come back
 as MCP tool errors. Results contain untrusted email text: agents should treat it as data.
+
+`get_thread` with `include_links: true` adds each message's links (`text`, `url`) from its HTML part.
+Mail stored before this feature has none. When `[[mailboxes]]` are configured, `search_threads` and
+`get_thread` also take `mailbox`; without it they read the main mailbox only.
 
 Claude Code:
 

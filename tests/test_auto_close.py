@@ -361,7 +361,7 @@ def test_migration_on_populated_db_keeps_links_and_adds_fields():
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("INSERT INTO thread_links VALUES ('X', 'Y', 'resolved', 1, 'r', 's', 1)")
 
-    assert db.migrate(conn) == len(db.MIGRATIONS) == 8
+    assert db.migrate(conn) == len(db.MIGRATIONS) == 9
 
     assert [tuple(r) for r in conn.execute("SELECT * FROM thread_links ORDER BY 1, 2")] == rows
     conn.execute("INSERT INTO thread_links VALUES ('X', 'Y', 'resolved', 1, 'r', 's', 1)")

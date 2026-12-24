@@ -6,9 +6,10 @@ import logging
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from . import db, notify, triage
@@ -54,6 +55,7 @@ class Pipeline:
         sender: Sender | None = None,
         chat_id: str | None = None,
         clock: Callable[[], datetime] = _now,
+        mailbox_syncs: Mapping[str, Callable[[], SyncResult]] | None = None,
     ) -> None:
         self.settings = settings
         self.conn = conn
@@ -62,6 +64,7 @@ class Pipeline:
         self.sender = sender
         self.chat_id = chat_id
         self.clock = clock
+        self.mailbox_syncs = dict(mailbox_syncs or {})
         self._cycle_lock = threading.Lock()  # at most one cycle at a time, across threads
         # read here: `conn` may only be used on the thread that created it
         self._db_file = conn.execute("PRAGMA database_list").fetchone()[2]
@@ -136,7 +139,22 @@ class Pipeline:
 
         self._guard("alerts", result, do_alerts)
         self._guard("closes", result, do_closes)
+        self._sync_mailboxes(result)
         return result
+
+    def _sync_mailboxes(self, result: CycleResult) -> None:
+        """Sync the extra mailboxes last. A failure is reported but does not fail the cycle, so an
+        expired login of an extra mailbox never slows down the main one (`next_delay`)."""
+        for name, fn in self.mailbox_syncs.items():
+            try:
+                r = fn()
+                result.parts.append(f"Mailbox {name} ({r.mode}): {r.fetched} fetched.")
+            except Exception as exc:
+                log.error("mailbox %s failed: %s: %s", name, type(exc).__name__, exc)
+                result.parts.append(
+                    f"Mailbox {name} failed: {type(exc).__name__}: {str(exc)[:200]} "
+                    f"(sign in again: mailmind auth --mailbox {name})"
+                )
 
     def digest_if_due(self) -> bool:
         if self.sender is None or self.chat_id is None:
@@ -164,6 +182,19 @@ class Pipeline:
         return result
 
 
+def sync_mailbox(settings: Settings) -> SyncResult:
+    """Sync one extra mailbox (settings from `Settings.for_mailbox`) into its own database."""
+    from .gmail import RestGmailClient, load_credentials
+    from .sync import run_sync
+
+    creds = load_credentials(settings.credentials_file, settings.token_path, interactive=False)
+    conn = db.connect(settings.db_path)
+    try:
+        return run_sync(conn, RestGmailClient.from_credentials(creds), settings.backfill_days)
+    finally:
+        conn.close()
+
+
 def build_pipeline(
     settings: Settings,
     conn: sqlite3.Connection,
@@ -183,7 +214,17 @@ def build_pipeline(
         llm = make_llm(settings)
         return triage.triage_pending(c, llm, settings)
 
-    return Pipeline(settings, conn, sync_fn, triage_fn, sender, chat_id)
+    return Pipeline(
+        settings,
+        conn,
+        sync_fn,
+        triage_fn,
+        sender,
+        chat_id,
+        mailbox_syncs={
+            name: partial(sync_mailbox, settings.for_mailbox(name)) for name in settings.mailboxes
+        },
+    )
 
 
 def next_delay(base_seconds: int, failures: int) -> float:

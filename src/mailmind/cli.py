@@ -40,15 +40,23 @@ def cmd_restart(args: argparse.Namespace) -> int:
     return 0 if out.ok else 1
 
 
-def cmd_auth(args: argparse.Namespace) -> int:
-    from .gmail import AuthError, load_credentials
-
+def _mailbox_settings(args: argparse.Namespace) -> Settings:
     settings = load_settings(resolve_config_path(args.config, os.environ))
+    return settings.for_mailbox(args.mailbox) if args.mailbox else settings
+
+
+def cmd_auth(args: argparse.Namespace) -> int:
+    from .gmail import AuthError, RestGmailClient, load_credentials
+
     try:
-        load_credentials(settings.credentials_file, settings.token_path, interactive=True)
-    except AuthError as exc:
+        settings = _mailbox_settings(args)
+        creds = load_credentials(settings.credentials_file, settings.token_path, interactive=True)
+    except (AuthError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    if args.mailbox:  # the browser may be signed in to several accounts: show which one it was
+        email = RestGmailClient.from_credentials(creds).profile_email()
+        print(f"Mailbox {args.mailbox}: {email}")
     print(f"Authorized (read-only). Token saved: {settings.token_path}")
     return 0
 
@@ -60,10 +68,10 @@ def cmd_sync(args: argparse.Namespace) -> int:
     if args.backfill is not None and args.backfill < 1:
         print("error: --backfill must be a positive number of days", file=sys.stderr)
         return 2
-    settings = load_settings(resolve_config_path(args.config, os.environ))
     try:
+        settings = _mailbox_settings(args)
         creds = load_credentials(settings.credentials_file, settings.token_path, interactive=False)
-    except AuthError as exc:
+    except (AuthError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     conn = db.connect(settings.db_path)
@@ -76,6 +84,9 @@ def cmd_sync(args: argparse.Namespace) -> int:
     finally:
         conn.close()
     if args.backfill is not None:
+        if args.mailbox:
+            print(f"Backfill ({args.backfill} days): {result.fetched} messages fetched")
+            return 0
         print(
             f"Backfill ({args.backfill} days): {result.fetched} messages fetched, "
             f"{result.changed_threads} new threads (never alerted)"
@@ -276,6 +287,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_restart.set_defaults(func=cmd_restart)
     p_auth = sub.add_parser("auth", help="authorize read-only Gmail access (opens a browser)")
+    p_auth.add_argument("--mailbox", metavar="NAME", help="authorize an extra mailbox")
     p_auth.set_defaults(func=cmd_auth)
     p_sync = sub.add_parser("sync", help="sync Gmail into the local database")
     p_sync.add_argument(
@@ -284,6 +296,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DAYS",
         help="also pull not-yet-stored mail of the last DAYS days for triage (no alerts)",
     )
+    p_sync.add_argument("--mailbox", metavar="NAME", help="sync an extra mailbox instead")
     p_sync.set_defaults(func=cmd_sync)
     p_ask = sub.add_parser("ask", help="ask a question about your stored mail")
     p_ask.add_argument("question")

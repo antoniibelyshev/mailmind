@@ -36,6 +36,7 @@ COLUMNS = (
     "internal_date",
     "reply_to",
     "attachments",
+    "links",
 )
 
 

@@ -145,6 +145,7 @@ MIGRATIONS: list[str] = [
     ALTER TABLE threads ADD COLUMN auto_close_reason TEXT;
     ALTER TABLE threads ADD COLUMN auto_close_notified_at INTEGER;
     """,
+    "ALTER TABLE messages ADD COLUMN links TEXT;",  # JSON [{"text", "url"}] of the HTML parts
 ]
 
 

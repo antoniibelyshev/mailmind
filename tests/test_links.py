@@ -375,7 +375,7 @@ def test_migration_is_additive_and_backfills_labels():
         [("m1", "Acme Talent <t@acme.com>", "INBOX"), ("m2", "Me <me@x.org>", "SENT")],
     )
     conn.commit()
-    assert db.migrate(conn) == len(db.MIGRATIONS) == 8
+    assert db.migrate(conn) == len(db.MIGRATIONS) == 9
     labels = {tuple(r) for r in conn.execute("SELECT * FROM message_labels")}
     assert labels == {
         ("m1", "T", "addr", "t@acme.com"),

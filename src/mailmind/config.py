@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, time
 from pathlib import Path
 
@@ -34,6 +35,24 @@ def parse_mcp_allow(values) -> tuple[str, ...]:
     return tuple(out)
 
 
+MAILBOX_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
+
+
+def parse_mailboxes(raw: object) -> tuple[str, ...]:
+    """Names of the `[[mailboxes]]` tables: extra Gmail accounts next to the main one."""
+    if not isinstance(raw, list) or not all(isinstance(m, dict) for m in raw):
+        raise ValueError("invalid mailboxes, expected [[mailboxes]] tables with a name")
+    names: list[str] = []
+    for m in raw:
+        name = m.get("name")
+        if not isinstance(name, str) or not MAILBOX_NAME.fullmatch(name):
+            raise ValueError(f"invalid [[mailboxes]] name {name!r}, expected e.g. 'flats'")
+        if name in names:
+            raise ValueError(f"duplicate [[mailboxes]] name {name!r}")
+        names.append(name)
+    return tuple(names)
+
+
 EXAMPLE_CONFIG = """\
 # mailmind configuration. Secrets do NOT go here; set them as environment variables or in the
 # env file next to this file (KEY=value lines; `mailmind init` writes it):
@@ -60,6 +79,12 @@ EXAMPLE_CONFIG = """\
 # interval_minutes = 10
 # backfill_days = 30
 # credentials_path = "<data_dir>/credentials.json"   # OAuth client file from Google Cloud
+
+# Extra Gmail accounts, synced into a database of their own. They are never triaged, alerted or
+# put in the digest; other agents read them over MCP (`mailbox` argument). Authorize each one with
+# `mailmind auth --mailbox NAME`.
+# [[mailboxes]]
+# name = "flats"
 
 [digest]
 # time = "08:00"   # local time of the daily digest
@@ -136,6 +161,7 @@ class Settings:
     link_auto_close: bool = True
     link_auto_close_confidence: float = 0.85
     link_auto_close_window_days: int = 30
+    mailboxes: tuple[str, ...] = ()  # extra Gmail accounts, see `for_mailbox`
     env_file: Path = field(default_factory=lambda: DEFAULT_CONFIG_PATH.expanduser().parent / "env")
 
     @property
@@ -149,6 +175,18 @@ class Settings:
     @property
     def credentials_file(self) -> Path:
         return self.credentials_path or self.data_dir / "credentials.json"
+
+    def for_mailbox(self, name: str) -> Settings:
+        """These settings pointed at an extra mailbox: own database and token, same OAuth client."""
+        if name not in self.mailboxes:
+            known = ", ".join(self.mailboxes) or "none configured"
+            raise ValueError(f"unknown mailbox {name!r} ({known}); add it under [[mailboxes]]")
+        return replace(
+            self,
+            data_dir=self.data_dir / "mailboxes" / name,
+            credentials_path=self.credentials_file,
+            mailboxes=(),
+        )
 
 
 def parse_clock(value: str) -> time:
@@ -347,5 +385,6 @@ def load_settings(
         link_auto_close=auto_close,
         link_auto_close_confidence=close_conf,
         link_auto_close_window_days=close_days,
+        mailboxes=parse_mailboxes(data.get("mailboxes", [])),
         env_file=env_file,
     )

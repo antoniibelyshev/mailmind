@@ -98,6 +98,10 @@ TOOLS: list[dict[str, Any]] = [
                         f"max {MAX_BODY_CHARS_CAP}; larger values are clamped)"
                     ),
                 },
+                "include_links": {
+                    "type": "boolean",
+                    "description": "add each message's links (text and URL) from its HTML",
+                },
             },
             "required": ["id"],
         },
@@ -323,7 +327,10 @@ def search_threads(
 
 
 def get_thread(
-    conn: sqlite3.Connection, id: str, max_body_chars: int | None = None
+    conn: sqlite3.Connection,
+    id: str,
+    max_body_chars: int | None = None,
+    include_links: bool = False,
 ) -> dict[str, Any]:
     if max_body_chars is None:
         body_chars = MAX_BODY_CHARS
@@ -360,6 +367,9 @@ def get_thread(
         }
         for m in reversed(rows)
     ]
+    if include_links:
+        for shown, m in zip(out["messages"], reversed(rows), strict=True):
+            shown["links"] = json.loads(m["links"] or "[]")
     return out
 
 
@@ -455,7 +465,12 @@ def execute_tool(
                 args.get("open_for"),
             )
         elif name == "get_thread":
-            result = get_thread(conn, str(args.get("id", "")), args.get("max_body_chars"))
+            result = get_thread(
+                conn,
+                str(args.get("id", "")),
+                args.get("max_body_chars"),
+                args.get("include_links") is True,
+            )
         elif name == "stats":
             result = stats(conn, str(args.get("by", "")), args.get("since"), args.get("limit"))
         else:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from email.header import decode_header, make_header
 from html.parser import HTMLParser
 
@@ -31,6 +32,64 @@ class _TextExtractor(HTMLParser):
     def handle_data(self, data):
         if not self._skip:
             self.parts.append(data)
+
+
+MAX_LINKS = 200
+MAX_URL_CHARS = 4000
+
+
+class _LinkExtractor(HTMLParser):
+    """Collect http(s) links with their visible text (or the alt text of a linked image)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.links: list[dict[str, str]] = []
+        self._url: str | None = None
+        self._text: list[str] = []
+
+    def _flush(self) -> None:
+        if self._url:
+            self.links.append({"text": " ".join("".join(self._text).split()), "url": self._url})
+        self._url, self._text = None, []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self._flush()  # an unclosed <a> ends where the next one starts
+            url = (dict(attrs).get("href") or "").strip()
+            if url.lower().startswith(("http://", "https://")) and len(url) <= MAX_URL_CHARS:
+                self._url = url
+        elif self._url and tag == "img":
+            self._text.append(f" {dict(attrs).get('alt') or ''} ")
+        elif self._url and tag in _BLOCK_TAGS:
+            self._text.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag == "a":
+            self._flush()
+        elif self._url and tag in _BLOCK_TAGS:
+            self._text.append(" ")
+
+    def handle_data(self, data):
+        if self._url:
+            self._text.append(data)
+
+    def close(self) -> None:
+        super().close()
+        self._flush()
+
+
+def extract_links(payload: dict) -> list[dict[str, str]]:
+    """Links of the HTML parts in order, one per (url, text); `html_to_text` drops the URLs."""
+    html: list[str] = []
+    _collect(payload, [], html)
+    out: dict[tuple[str, str], dict[str, str]] = {}
+    for part in html:
+        parser = _LinkExtractor()
+        parser.feed(part)
+        parser.close()
+        for link in parser.links:
+            out.setdefault((link["url"], link["text"]), link)
+    return list(out.values())[:MAX_LINKS]
 
 
 def html_to_text(html: str) -> str:
@@ -114,6 +173,7 @@ def parse_message(msg: dict) -> dict:
     """Flatten a Gmail `format=full` message into the columns of the messages table."""
     payload = msg.get("payload") or {}
     headers = {h["name"].lower(): h["value"] for h in payload.get("headers") or []}
+    links = extract_links(payload)
     return {
         "id": msg["id"],
         "thread_id": msg["threadId"],
@@ -126,6 +186,7 @@ def parse_message(msg: dict) -> dict:
         "subject": decode_header_value(headers.get("subject")),
         "snippet": msg.get("snippet", ""),
         "body_text": extract_body(payload),
+        "links": json.dumps(links, ensure_ascii=False) if links else None,
         "label_ids": ",".join(sorted(msg.get("labelIds") or [])),
         "internal_date": int(msg.get("internalDate") or 0),
         # reply evidence for cross-sender linking (stored as labels, not as columns)
