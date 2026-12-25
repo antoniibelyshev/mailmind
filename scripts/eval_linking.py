@@ -3,31 +3,40 @@
 
 Each fixture case (one earlier request, one later mail from a different sender, labelled
 resolves yes/no) is loaded into its own temp DB and run through the CURRENT `links.refresh_links`
-(candidate search + one LLM verdict per candidate pair). Reported:
+(candidate search + one LLM verdict per candidate pair), then through the production
+`links.auto_close` on the linked item. Reported:
 
 - candidate recall: positives whose earlier thread is among the later thread's candidates
 - link rate:        positives the LLM judged 'related' (needs recall first)
 - would close:      linked positives whose earlier thread is needs-action / needs-reply
-                    (the proposed auto-close rule; links.py itself never closes anything)
-- closed:           earlier threads actually marked done by the run (0 until auto-close exists)
-- false closes:     negatives that would be closed (linked + closable) or were closed
+                    (linked and closable, whether or not auto_close then closed it)
+- closed:           positives whose earlier thread `links.auto_close` actually marked done
+- false closes:     negatives that would be closed (linked + closable) or were closed, plus
+                    other cases' earlier threads closed by the run (--distractors; except, in a
+                    positive case, an identical copy of the request it settles)
+
+Auto-close is always on here; its confidence and window settings are the configured ones.
 
 The default LLM is a scripted fake that answers from the fixture labels, and only for pairs that
-reach it as candidates, so candidate recall is what is measured. `--real` uses make_llm (a real
+reach it as candidates, so candidate recall bounds what it can close. A fake run proves the
+plumbing and the close rules, not the model. `--real` uses make_llm (a real
 Claude call per candidate pair: for an owner-run measurement, never from a worker).
 
 `--triage` (experiment 004) replays each case through `triage.triage_pending` with
 `[links] llm_candidates` on: the earlier thread is an open, already-triaged item, the later
-thread is triaged, and the triage call may name the earlier one in `settles`. Candidate recall
+thread is triaged, and the triage call may name the earlier one in `settles`. A link made from
+`settles` re-queues the merged item, so a second triage pass runs, as in the next production
+cycle; that pass is where auto_close sees the pair. Candidate recall
 is then reported per source (labels: found by find_candidates before triage; llm: named by the
 triage call; both; combined = either) plus the negatives the LLM named. The fake for this mode
 (`FixtureTriageLLM`) names exactly the labelled earlier thread when it is listed; `--real`
-costs one triage call per case plus one verdict call per uncached candidate pair.
+costs one triage call per case, one more per case linked through `settles`, plus one verdict
+call per uncached candidate pair.
 
 `--distractors` (with `--triage`) makes the measurement realistic: each case runs in a DB that
 also holds the earlier threads of every other case of the set, so the triage call lists them
 all (open needs_action/needs_reply ones, shuffled with a fixed seed, capped at 40 as in
-production) and may name the wrong one. Still one triage call per case. Wrong-target picks
+production) and may name the wrong one. Wrong-target picks
 (the model names a different case's earlier thread) are reported and, added to the
 LLM-admitted negatives, form `llm_admitted_incl_wrong_target`.
 
@@ -76,12 +85,18 @@ def shuffled_open_items(seed: int = DISTRACTOR_SEED):
     return open_items
 
 
+def same_request(a: dict, b: dict) -> bool:
+    """Both cases start from the same earlier mail (twins: one resolved, one not)."""
+    return all(a["earlier"][k] == b["earlier"][k] for k in ("from", "subject", "body"))
+
+
 class FixtureLLM:
     """Answers link assessments from the fixture labels, only for the pair under assessment.
 
-    It identifies the two threads in the prompt by their (case-unique) subjects. A pair that is
-    not the labelled earlier/later pair gets 'unrelated', so a missed candidate can never be
-    rescued by the fake: it just never gets asked.
+    It identifies the two threads in the prompt by subject and body (--distractors: another case
+    of the set may reuse a subject). A pair that is not the labelled earlier/later pair gets
+    'unrelated', so a missed candidate can never be rescued by the fake: it just never gets
+    asked.
     """
 
     def __init__(self, case: dict):
@@ -91,11 +106,18 @@ class FixtureLLM:
     def complete_json(self, **kw):
         self.calls += 1
         earlier_part, later_part = kw["user"].split("=== Later thread")
-        e, late = self.case["earlier"]["subject"], self.case["later"]["subject"]
-        hit = f"Subject: {e}" in earlier_part and f"Subject: {late}" in later_part
+        hit = all(
+            f"Subject: {m['subject']}\n" in part
+            and m["body"].strip()[: links.MAX_BODY_CHARS] in part
+            for m, part in (
+                (self.case["earlier"], earlier_part),
+                (self.case["later"], later_part),
+            )
+        )
         yes = hit and self.case["resolves"]
         return {
             "related": yes,
+            "resolves": yes,
             "confidence": 0.95,
             "reason": "later mail settles the request" if yes else "different matter",
         }
@@ -195,6 +217,7 @@ class CaseResult:
     labels: bool = False  # found by find_candidates (before triage, in --triage mode)
     llm: bool = False  # named by the triage call (--triage mode)
     wrong_targets: int = 0  # other cases' earlier threads the triage call named (--distractors)
+    wrong_closes: int = 0  # other cases' earlier threads the run closed (--distractors)
 
 
 @dataclass
@@ -223,7 +246,8 @@ class Report:
             "negatives_same_sender": sum(r.admitted_by == "same-sender" for r in neg),
             "negatives_cross_sender": sum(r.admitted_by == "cross-sender" for r in neg),
             "false_links": sum(r.linked for r in neg),
-            "false_closes": sum(r.would_close or r.closed for r in neg),
+            "false_closes": sum(r.would_close or r.closed for r in neg)
+            + sum(r.wrong_closes for r in self.results),
             "llm_calls": sum(r.llm_calls for r in self.results),
             "llm_errors": sum(r.llm_errors for r in self.results),
         }
@@ -324,23 +348,26 @@ def run_case(
             same = any(k in links.SENDER_KINDS for k, _ in mine[0].shared)
             res.admitted_by = "same-sender" if same else "cross-sender"
         if triage_mode:
-            if others is None:
-                run = triage.triage_pending(conn, llm, settings)
-            else:
-                real_open_items = triage.open_items
+            real_open_items = triage.open_items
+            if others is not None:
                 triage.open_items = shuffled_open_items()
-                try:
-                    run = triage.triage_pending(conn, llm, settings)
-                finally:
-                    triage.open_items = real_open_items
-            named = run.named.get(late, ())
+            try:
+                runs = [triage.triage_pending(conn, llm, settings)]
+                if not runs[0].failed:  # next cycle: the item a `settles` link re-queued
+                    runs.append(triage.triage_pending(conn, llm, settings))
+            finally:
+                triage.open_items = real_open_items
+            named = {n for run in runs for ids in run.named.values() for n in ids}
             res.llm = e in named
-            res.wrong_targets = sum(n != e for n in named)
+            res.wrong_targets = len(named - {e})
             res.candidate = res.labels or res.llm
             if res.llm and not res.labels:
                 res.admitted_by = "llm"
         else:
             links.refresh_links(conn, llm, settings, late)
+            # what triage_pending does once the item is triaged (the fixture sets the category)
+            _, members = links.regroup(conn, late)
+            links.auto_close(conn, settings, members, now=BASE_TS)
         res.llm_calls = getattr(llm, "calls", 0)
         res.llm_errors = getattr(llm, "errors", 0)
         row = conn.execute(
@@ -351,6 +378,12 @@ def run_case(
         res.would_close = res.linked and case["earlier"]["category"] in CLOSABLE
         done = conn.execute("SELECT done FROM threads WHERE id = ?", (e,)).fetchone()
         res.closed = bool(done and done[0])
+        for other in others or ():
+            if case["kind"] == "positive" and same_request(case, other):
+                continue  # an identical copy of the request this mail does settle
+            tid = other["earlier"]["thread_id"]
+            row = conn.execute("SELECT done FROM threads WHERE id = ?", (tid,)).fetchone()
+            res.wrong_closes += bool(row and row[0])
         return res
     finally:
         conn.close()
@@ -369,7 +402,7 @@ def run_eval(
     """
     if distractors and not triage_mode:
         raise ValueError("distractors need triage_mode")
-    settings = settings or Settings()
+    settings = replace(settings or Settings(), link_auto_close=True)
     if triage_mode:
         settings = replace(settings, link_llm_candidates=True)
     report = Report(triage=triage_mode, distractors=distractors)
