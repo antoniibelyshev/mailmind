@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from mailmind import state
+
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("eval_linking", ROOT / "scripts" / "eval_linking.py")
 ev = importlib.util.module_from_spec(_spec)
@@ -41,7 +43,7 @@ def test_eval_with_fake_llm_reports_recall_and_no_false_closes():
     assert s["positives"] == len(POS) and s["negatives"] == len(NEG)
     assert 0 < s["candidate_recall"] < 1  # current links.py finds only same-domain pairs
     assert s["link_rate"] == s["candidate_recall"]  # the fake is perfect on candidates it sees
-    assert s["closed_rate"] == 0  # links.py never closes
+    assert s["closed_rate"] == s["link_rate"]  # auto_close closes every linked positive
     assert s["false_links"] == s["false_closes"] == 0
     assert "candidate recall" in ev.format_report(report)
 
@@ -71,6 +73,91 @@ def test_scripted_llm_that_links_everything_yields_false_closes():
     report = ev.run_eval(lambda case: Yes(), NEG)
     assert report.summary()["false_links"] > 0
     assert report.summary()["false_closes"] > 0
+
+
+def _fixture(name):
+    return ev.load_cases(ROOT / "tests" / "fixtures" / "linking" / f"{name}.json")[1]
+
+
+MODES = {"plain": (False, False), "triage": (True, False), "distractors": (True, True)}
+# positives closed (of 28 / 11 / 12); plain mode closes only what the labels find (002/003)
+CLOSED = {
+    "cases": {"plain": 27, "triage": 28, "distractors": 28},
+    "heldout": {"plain": 10, "triage": 11, "distractors": 11},
+    "heldout2": {"plain": 7, "triage": 12, "distractors": 12},
+}
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("name", CLOSED)
+def test_closed_rate_and_false_closes_pinned(name, mode):
+    triage_mode, distractors = MODES[mode]
+    fake = ev.FixtureTriageLLM if triage_mode else ev.FixtureLLM
+    report = ev.run_eval(fake, _fixture(name), triage_mode=triage_mode, distractors=distractors)
+    s = report.summary()
+    assert s["closed_rate"] == round(CLOSED[name][mode] / s["positives"], 3)
+    assert s["false_closes"] == 0
+    if triage_mode:
+        assert s["closed_rate"] >= 0.9
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_closes_come_from_production_auto_close(mode, monkeypatch):
+    triage_mode, distractors = MODES[mode]
+    monkeypatch.setattr(ev.links, "auto_close", lambda *a, **k: [])
+    fake = ev.FixtureTriageLLM if triage_mode else ev.FixtureLLM
+    off = ev.Settings(link_auto_close=False)  # the eval forces the toggle on; the rule is stubbed
+    s = ev.run_eval(fake, _fixture("heldout"), off, triage_mode, distractors).summary()
+    assert s["closed_rate"] == 0 and s["would_close_rate"] > 0.9 * s["candidate_recall"]
+
+
+class ResolvesEverything(ev.FixtureTriageLLM):
+    """A bad model: every listed request is named and every assessed pair is 'resolved'."""
+
+    def complete_json(self, **kw):
+        if kw["tool_name"] != ev.triage.TOOL_NAME:
+            return {"related": True, "resolves": True, "confidence": 0.99, "reason": "x"}
+        out = super().complete_json(**kw)
+        if "settles" in out:
+            out["settles"] = _listed_ids(kw["user"])
+        return out
+
+
+def test_real_closes_of_negatives_are_false_closes():
+    report = ev.run_eval(ResolvesEverything, NEG)
+    closed = sum(r.closed for r in report.results)
+    assert closed > 0 and report.summary()["false_closes"] >= closed
+
+
+def test_closing_another_cases_request_is_a_false_close():
+    report = ev.run_eval(ResolvesEverything, _fixture("heldout2"), None, True, True)
+    wrong = sum(r.wrong_closes for r in report.results)
+    own = sum(r.would_close or r.closed for r in report.results if r.kind == "negative")
+    assert wrong > 0 and report.summary()["false_closes"] == own + wrong
+
+
+@pytest.mark.parametrize("triage_mode", [False, True])
+def test_reopen_undoes_an_eval_close_for_good(triage_mode, tmp_path):
+    case = POS[0]
+    e, late = case["earlier"]["thread_id"], case["later"]["thread_id"]
+    llm = (ev.FixtureTriageLLM if triage_mode else ev.FixtureLLM)(case)
+    settings = ev.Settings(link_llm_candidates=triage_mode)
+    assert ev.run_case(case, llm, settings, tmp_path, triage_mode).closed
+    conn = ev.db.connect(tmp_path / f"{case['id']}.db")
+
+    def row():
+        return conn.execute(
+            "SELECT done, auto_closed_by FROM threads WHERE id = ?", (e,)
+        ).fetchone()
+
+    assert tuple(row()) == (1, late)
+    assert state.reopen(conn, e)["reopened"] == [e]
+    assert tuple(row()) == (0, None)
+    calls = llm.calls
+    ev.links.refresh_links(conn, llm, settings, late, [e])  # even if named again
+    assert ev.links.auto_close(conn, settings, [e, late], now=ev.BASE_TS) == []
+    assert tuple(row()) == (0, None) and llm.calls == calls  # 'unlinked' is never re-assessed
+    conn.close()
 
 
 def test_main_prints_json(capsys):
@@ -113,7 +200,7 @@ def test_triage_mode_reports_recall_per_source():
     assert src["labels"] < 1 and src["llm"] > 0  # the fake names what the labels missed
     assert src["combined"] == s["candidate_recall"] == 1.0
     assert s["negatives_llm_admitted"] == s["negatives_llm_only"] == 0
-    assert s["false_closes"] == 0 and s["closed_rate"] == 0  # never closed directly
+    assert s["false_closes"] == 0 and s["closed_rate"] == 1.0
     # labels-only recall matches the plain mode (labels run before triage, unchanged)
     plain = ev.run_eval(ev.FixtureLLM, held2).summary()
     assert src["labels"] == plain["candidate_recall"]
@@ -135,13 +222,14 @@ def test_triage_mode_counts_llm_admitted_negatives(tmp_path):
     assert "LLM-admitted negatives" in ev.format_report(report)
 
 
-def test_triage_mode_uses_one_triage_call_per_case(tmp_path):
+def test_triage_mode_closes_a_settles_link_on_the_next_cycle(tmp_path):
     case = next(c for c in POS if c["id"] == "p19")  # missed by the labels
     llm = ev.FixtureTriageLLM(case)
     settings = ev.replace(ev.Settings(), link_llm_candidates=True)
     res = ev.run_case(case, llm, settings, tmp_path, triage_mode=True)
     assert res.llm and not res.labels and res.candidate and res.linked
-    assert res.llm_calls == 2  # one triage call + one verdict for the named pair
+    assert res.closed
+    assert res.llm_calls == 3  # triage, verdict for the named pair, re-triage of the merged item
 
 
 def test_main_triage_json_over_several_fixture_files(capsys):
@@ -172,13 +260,16 @@ def _distractor_lists(cases, tmp_path):
     for case in cases:
         others = [c for c in cases if c is not case]
         ev.run_case(case, Recording(case), settings, tmp_path, True, others)
-    return [(c, _listed_ids(u)) for c, u in Recording.prompts]
+    first = {}  # per case: the call for the new mail, not the re-triage of a merged item
+    for c, u in Recording.prompts:
+        first.setdefault(c["id"], (c, _listed_ids(u)))
+    return list(first.values())
 
 
 def test_distractors_list_own_and_other_earlier_threads(tmp_path):
     _, held2 = ev.load_cases(HELD2)
     lists = _distractor_lists(held2, tmp_path)
-    assert len(lists) == len(held2)  # one triage call per case
+    assert len(lists) == len(held2)
     earlier = {c["earlier"]["thread_id"]: c for c in held2}
     for _case, ids in lists:
         assert set(ids) <= set(earlier)  # only earlier threads, never a later one
@@ -216,7 +307,7 @@ def test_distractor_run_counts_wrong_target_picks():
     assert (
         s["llm_admitted_incl_wrong_target"] == s["negatives_llm_admitted"] + s["wrong_target_picks"]
     )
-    assert s["false_closes"] == 0 and s["closed_rate"] == 0
+    assert s["false_closes"] == 0  # naming is not enough: the verdict decides what closes
     # the well-behaved fake never picks a wrong target
     ok = ev.run_eval(ev.FixtureTriageLLM, held2, triage_mode=True, distractors=True).summary()
     assert ok["wrong_target_picks"] == 0 and ok["llm_admitted_incl_wrong_target"] == 0

@@ -20,6 +20,10 @@ With labels + llm combined (`recall_by_source.combined`):
   names a different case's earlier thread), i.e. `llm_admitted_incl_wrong_target`
   (= `negatives_llm_admitted` + `wrong_target_picks`).
 
+The owner-run command below also reports `closed_rate` (positives whose request the
+production `links.auto_close` actually closed) and `false_closes`. The auto-close goal needs
+**`closed_rate` ≥ 0.9 and `false_closes` = 0 on every set**.
+
 Missed on any set: the toggle stays off by default and the code is reverted or left
 experimental, as the follow-up task decides. Never tune the prompt against the fixture strings.
 
@@ -80,13 +84,15 @@ uv run python scripts/eval_linking.py --triage --distractors --real --json \
 - `--distractors` is the realistic measurement: in real use up to 40 open items are listed,
   so the triage call can pick the wrong one. The threshold counts wrong-target picks as
   LLM-admitted negatives (`llm_admitted_incl_wrong_target`).
-- wallMinutes: ~40 (about 104 triage + up to ~140 verdict calls, sequential); not exclusive (temp DBs only, the owner's
+- A link made from `settles` is closed on the next triage pass, so the script runs that pass
+  too (one more triage call per such case), as production does.
+- wallMinutes: ~40 (about 104-130 triage + up to ~140 verdict calls, sequential); not exclusive (temp DBs only, the owner's
   mailmind DB is never opened); resultFile: `docs/experiments/004-result.json`.
-- Expected cost: **one triage call per fixture case = 104 triage calls** (58 + 22 + 24), plus
-  one verdict call per uncached candidate pair. The fake run with `--distractors` makes 245
-  calls in total (144 + 50 + 51: 104 triage + 141 verdicts, more than without distractors
-  because the other cases' earlier threads add label candidates); the real run adds one
-  verdict per wrong or negative pick.
+- Expected cost: one triage call per fixture case (58 + 22 + 24 = 104), one more per case
+  linked through `settles`, plus one verdict call per uncached candidate pair. The fake run
+  with `--distractors` makes 252 calls in total (145 + 51 + 56: 111 triage + 141 verdicts,
+  more verdicts than without distractors because the other cases' earlier threads add label
+  candidates); the real run adds one verdict per wrong or negative pick.
 
 ## Setup notes / known limits
 - Without `--distractors` each case runs in its own temp DB, so the triage call sees exactly
@@ -102,6 +108,12 @@ uv run python scripts/eval_linking.py --triage --distractors --real --json \
 - Fake-run sanity check (not the measurement, with `--distractors`): combined recall 100% on
   all three sets, 0 LLM-admitted negatives, 0 wrong-target picks; labels-only recall unchanged (96.4% / 90.9% /
   58.3%).
+- Fake-run closes: `closed_rate` 1.0 and `false_closes` 0 on all three sets with `--triage`
+  (with and without `--distractors`); plain mode (labels only) closes 96.4% / 90.9% / 58.3%.
+  A fake run proves the plumbing and the close rules, **not the model**.
+- Twin cases share one earlier mail (a resolved and an unresolved variant). With
+  `--distractors`, a positive case closing the identical copy of its own request is not
+  counted as a false close; every other close of another case's thread is.
 
 ## Results
 _To be filled in from `docs/experiments/004-result.json` by a later task._
