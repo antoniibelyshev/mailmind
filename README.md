@@ -23,6 +23,15 @@ mailmind auth             # re-authorize Gmail if the token was revoked
 mailmind mcp              # serve your mail to other agents over MCP
 ```
 
+## Threads
+
+In Telegram, a new message starts a thread with its own context; reply to a message to
+continue it. In a group with forum topics, each topic is one thread (not with
+[telegram-hub](docs/guide.md#one-bot-for-all-your-projects-telegram-hub)). Alerts and digest
+items have their own threads too. A thread idle longer than `[chat] thread_idle_hours`
+(default 24) expires, and replying to it starts a fresh one.
+[Details](docs/guide.md#using-the-chat).
+
 ## Docs
 
 [Guide](docs/guide.md) · [Commands and MCP](docs/cli.md) · [Setup walkthrough](docs/setup-walkthrough.md)
