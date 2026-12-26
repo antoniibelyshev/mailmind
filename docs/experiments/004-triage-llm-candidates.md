@@ -112,9 +112,9 @@ uv run python scripts/eval_linking.py --triage --distractors --real --json --cas
   mailmind DB is never opened); resultFile: `docs/experiments/004-result.json`.
 - Expected cost: one triage call per fixture case (58 + 22 + 24 = 104), one more per case
   linked through `settles`, plus one verdict call per uncached candidate pair. The fake run
-  with `--distractors` makes 189 calls in total (107 + 38 + 44;
-  more verdicts than without distractors because the other cases' earlier threads add label
-  candidates); the real run adds one verdict per wrong or negative pick.
+  with `--distractors` makes 189 calls in total (107 + 38 + 44; without them 100 + 38 + 44, the
+  difference being label candidates among other cases' earlier threads); the real run adds one
+  verdict per wrong or negative pick.
 
 ## Setup notes / known limits
 - Without `--distractors` each case runs in its own temp DB, so the triage call sees exactly
