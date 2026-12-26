@@ -1,6 +1,6 @@
 # 004 — The triage call names which open request a new mail settles (LLM candidates)
 
-Status: **measured 2026-12-26, threshold missed.** No real LLM was called while building
+Status: **measured 2026-12-26 (two runs), threshold missed.** No real LLM was called while building
 this; the Results and Verdict sections record the later owner-run measurement.
 
 ## Hypothesis
@@ -150,6 +150,25 @@ negatives" is `llm_admitted_incl_wrong_target`.
 | held-out (`heldout.json`) | 0.818 | 7 | 1.0 | 3 | 1 | 55 |
 | held-out-2 (`heldout2.json`) | 0.75 | 2 | 0.917 | 4 | 2 | 58 |
 
+### Run 2
+Run 2026-12-26 with the owner's helper on main `307cad1`: real Claude, the owner's config,
+`--triage --distractors --cases --real`, 0 LLM errors, the three sets as separate processes.
+
+| set | closed_rate | actual_false_closes | false_closes (incl. linked-only) | combined recall | LLM-admitted negatives (incl. wrong-target) |
+|---|---|---|---|---|---|
+| original (`cases.json`) | 0.786 | 4 (1 negative, 3 distractor) | 7 | 1.0 | 0 |
+| held-out (`heldout.json`) | 0.636 | 2 (both distractor) | 3 | 1.0 | 3 |
+| held-out-2 (`heldout2.json`) | 0.75 | 0 | 2 | 0.917 | 4 |
+
+Per case (fixture ids only):
+
+- The actual false closes come from three cases. p06's later mail closed n06's earlier thread.
+  n29's later mail closed its own earlier thread and p04's and n04's. h-n10's later mail closed
+  h-p06's and h-n06's earlier threads (the two share one earlier mail).
+- Recall is not the problem (combined about 1.0); the close step is. Of the 13 positives that
+  stayed open, 10 had the stored verdict `resolved`: p03, p07, p08, p16, p17, p26, h-p03, h-p10,
+  h-p11, h2-p09. Run 2 did not record which `auto_close` rule stopped them.
+
 ## Verdict
 **Missed.**
 
@@ -173,3 +192,53 @@ threads (distractors) being closed (`wrong_closes`). `false_closes` also counts 
 were only linked (`would_close`), not just ones actually closed (`Report.summary` in
 `scripts/eval_linking.py`). Which cases are affected is unknown until a per-case diagnosis
 (a separate task).
+
+Run 2 (2026-12-26): **missed** on all three sets (`closed_rate` < 0.9); the toggle stays off.
+
+## Offline analysis of run 2 (no model calls)
+
+The eval with `--cases` now reports `blocked` (first blocking `auto_close` rule from
+`links.close_blocker`, which `auto_close` itself uses; confidence; later category) and, for
+every actual close, `close` / `via`, confidence and later category (see the module doc). Run 2
+predates this, so the causes below are what a real run has to confirm.
+
+### The 10 `resolved` positives that stayed open
+Ruled out from the fixtures: the window and ordering rules (every later mail is 1 to 3 days
+newer), the earlier thread's category (all needs-action / needs-reply) and owner-sent later
+mail (none). What can still apply, with the cases whose mail shape makes it plausible
+(a hypothesis, not a measurement):
+
+| rule | to confirm in a real run |
+|---|---|
+| `low-confidence` (< 0.85) | possible for all 10; p03 is a likely one (the reply names another day and time than the request) |
+| `later-noise` | automated notices: p07, p08, p17, h-p10 |
+| `later-asks-something` (needs-action / needs-reply) | invitations p16, h-p10; replies p03, p26, h-p03, h-p11; h2-p09 (quotes the request) |
+
+A later thread merged into another item is judged by that item's category, so it shows up
+under the last two rules. A `rule` of null would mean `auto_close` never saw the verdict.
+
+### False closes
+- **n29** (own thread, 61 days old): the window rule did hold for n29's own pair. The close
+  of p04's or n04's pair runs `state.mark_done` on the **whole linked item**, and n29's older
+  invoice is in that item (same sender). Reproduced with a fake: n29's own pair only
+  `related`, its earlier thread still done (`via: item`). This is production behaviour, as the
+  `auto_close` docstring describes it ("its whole linked item"), not an eval error, so it is
+  left unchanged. It does mean that rules 1, 2 and 6 do not protect the other requests in an
+  item. The p04 and n04 closes themselves are model verdicts: a stale copy of an invoice was
+  taken to settle them.
+- **p06 -> n06**: fixture ambiguity. Both earlier mails come from the same sender and ask to
+  pay invoice HL-5521 (USD 36.00), and p06's later mail is the payment of exactly that. n06
+  now declares `same_request_as: p06`, so this close counts under `twin_closes`. No mail text
+  changed. Run 2's numbers above use the old accounting; under the new one `cases.json` would
+  have 3 actual false closes, not 4.
+- **h-n10**: reported as a model false close (a "signed and filed" notice closing a "signing
+  appointment" request). For the owner: the notice is for the Becker lease agreement, and the
+  appointment in h-p06 / h-n06 is to sign a lease at Becker's office, so the close can be
+  argued either way. The fixture is unchanged.
+
+### What the evidence justifies
+No change to thresholds, rules or prompts yet: nothing shows which rule blocks the 10
+positives. Next step: an owner-run repeat of the command above, then decide from `blocked`
+(lower `auto_close_confidence`, or change how the later category gates the close). One
+candidate change does not depend on that run, for the owner to decide: have an auto-close
+skip (or apply its rules to) the other open requests of a linked item.

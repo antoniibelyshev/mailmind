@@ -1176,6 +1176,70 @@ def _from_owner(conn: sqlite3.Connection, thread_id: str, owner_addrs: set[str])
     return parseaddr(row[0] or "")[1].lower() in owner_addrs
 
 
+def pair_order(conn: sqlite3.Connection, a: str, b: str) -> tuple[sqlite3.Row, sqlite3.Row] | None:
+    """The (earlier, later) thread rows of a pair, or None when a thread no longer exists."""
+    rows = conn.execute(
+        "SELECT id, last_message_at, category, done, snoozed_until, canonical_id, "
+        "auto_closed_by FROM threads WHERE id IN (?, ?)",
+        (a, b),
+    ).fetchall()
+    if len(rows) != 2:
+        return None
+    earlier, later = sorted(rows, key=lambda r: (_seconds(r["last_message_at"]), r["id"]))
+    return earlier, later
+
+
+def later_category(conn: sqlite3.Connection, later: sqlite3.Row) -> str | None:
+    """The category that speaks for the later thread: its own, else its item's (a merged member
+    is not triaged by itself)."""
+    if later["category"] is not None:
+        return later["category"]
+    head = conn.execute(
+        "SELECT category FROM threads WHERE id = ?", (canonical_of(conn, later["id"]),)
+    ).fetchone()
+    return head[0] if head else None
+
+
+def close_blocker(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    earlier: sqlite3.Row,
+    later: sqlite3.Row,
+    confidence: float | None,
+    now: int,
+    owner_addrs: set[str] | None = None,
+) -> str | None:
+    """The first `auto_close` rule that blocks closing `earlier` for a 'resolved' pair (rows
+    from `pair_order`), or None when the pair may close. Rule numbers: see `auto_close`."""
+    if confidence is None or confidence < settings.link_auto_close_confidence:
+        return "low-confidence"  # 2
+    gap = _seconds(later["last_message_at"]) - _seconds(earlier["last_message_at"])
+    if gap <= 0:
+        return "later-not-newer"  # 3
+    if gap > settings.link_auto_close_window_days * 86400:
+        return "outside-window"  # 6
+    if earlier["category"] not in CLOSABLE_CATEGORIES:
+        return "earlier-not-a-request"  # 1
+    if earlier["done"]:
+        return "earlier-done"  # 1
+    if earlier["snoozed_until"] is not None and earlier["snoozed_until"] > now:
+        return "earlier-snoozed"  # 1
+    if earlier["auto_closed_by"] == later["id"]:
+        return "closed-before"  # 5: closed by this pair once already (e.g. reopened)
+    category = later_category(conn, later)
+    if category is None:
+        return "later-untriaged"  # 3
+    if category == "noise":
+        return "later-noise"  # 3: noise settles nothing
+    if category in CLOSABLE_CATEGORIES:
+        return "later-asks-something"  # 3: a later mail that itself asks stays open
+    if owner_addrs is None:
+        owner_addrs = owner_identity(conn)[0]
+    if _from_owner(conn, later["id"], owner_addrs):
+        return "later-from-owner"  # 3
+    return None
+
+
 def auto_close(
     conn: sqlite3.Connection,
     settings: Settings,
@@ -1213,42 +1277,14 @@ def auto_close(
         "ORDER BY thread_id, linked_thread_id",
         ids + ids,
     ).fetchall()
-    owner_addrs: set[str] | None = None
+    owner_addrs = owner_identity(conn)[0] if pairs else set()
     closed: list[dict[str, Any]] = []
     for a, b, confidence, reason in pairs:
-        if confidence is None or confidence < settings.link_auto_close_confidence:
+        rows = pair_order(conn, a, b)
+        if rows is None:
             continue
-        rows = {
-            r["id"]: r
-            for r in conn.execute(
-                "SELECT id, last_message_at, category, done, snoozed_until, canonical_id, "
-                "auto_closed_by FROM threads WHERE id IN (?, ?)",
-                (a, b),
-            )
-        }
-        if len(rows) != 2:
-            continue
-        earlier, later = sorted(rows.values(), key=lambda r: (_seconds(r[1]), r[0]))
-        gap = _seconds(later[1]) - _seconds(earlier[1])
-        if not 0 < gap <= settings.link_auto_close_window_days * 86400:
-            continue
-        if earlier["category"] not in CLOSABLE_CATEGORIES or earlier["done"]:
-            continue
-        if earlier["snoozed_until"] is not None and earlier["snoozed_until"] > now:
-            continue
-        if earlier["auto_closed_by"] == later["id"]:
-            continue  # closed by this pair once already (e.g. reopened with mark_done)
-        category = later["category"]
-        if category is None:  # a merged member: its item's triage speaks for it
-            head = conn.execute(
-                "SELECT category FROM threads WHERE id = ?", (canonical_of(conn, later["id"]),)
-            ).fetchone()
-            category = head[0] if head else None
-        if category is None or category == "noise" or category in CLOSABLE_CATEGORIES:
-            continue  # noise settles nothing; a later mail that itself asks stays open
-        if owner_addrs is None:
-            owner_addrs = owner_identity(conn)[0]
-        if _from_owner(conn, later["id"], owner_addrs):
+        earlier, later = rows
+        if close_blocker(conn, settings, earlier, later, confidence, now, owner_addrs):
             continue
         regroup(conn, earlier["id"])  # the pair is linked: the item shows the confirmation
         mark_done(conn, earlier["id"])

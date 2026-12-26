@@ -27,6 +27,15 @@ what the run linked and closed, the other cases it named (`wrong_targets`, twins
 closed (`wrong_closes`; `twin_closes` are the excluded ones), and the stored verdict / resolves
 of the links behind them (null when none is stored with the later thread).
 
+It also explains the close step. A positive whose own pair is 'resolved' but stayed open has
+`blocked`: the first `links.auto_close` rule that stops the pair (`links.close_blocker`; rule null
+means nothing stops it, so auto_close never saw it), its confidence and the later thread's
+triaged category. Every actual close (`close` of the case's own earlier thread, and each
+`wrong_closes` / `twin_closes` entry) has `via`: 'pair' (auto_close closed this thread's pair) or
+'item' (closed only as a member of a linked item whose other pair closed; no rule is applied to
+it), with the confidence of its pair with the later thread (null: never assessed) and the later
+category.
+
 Auto-close is always on here; its confidence and window settings are the configured ones.
 
 The default LLM is a scripted fake that answers from the fixture labels, and only for pairs that
@@ -99,7 +108,11 @@ def shuffled_open_items(seed: int = DISTRACTOR_SEED):
 
 def same_request(a: dict, b: dict) -> bool:
     """Both cases start from the same request (twins: one resolved, one not). Twin bodies may
-    differ in wording (a sign-off, a trailing phrase), so only sender and subject must match."""
+    differ in wording (a sign-off, a trailing phrase), so only sender and subject must match.
+    A fixture may also declare it (`same_request_as`: case id) when the subjects differ but the
+    request is the same one (same sender, invoice number and amount)."""
+    if a.get("same_request_as") == b["id"] or b.get("same_request_as") == a["id"]:
+        return True
     return all(a["earlier"][k] == b["earlier"][k] for k in ("from", "subject"))
 
 
@@ -230,6 +243,8 @@ class CaseResult:
     labels: bool = False  # found by find_candidates (before triage, in --triage mode)
     llm: bool = False  # named by the triage call (--triage mode)
     link: dict | None = None  # stored verdict of this case's own pair
+    blocked: dict | None = None  # positive, 'resolved' but not closed: rule, confidence, category
+    close: dict | None = None  # closed: via, confidence, later category
     # --distractors, other cases by fixture id:
     wrong_targets: list[str] = field(default_factory=list)  # named by the triage call
     wrong_closes: list[dict] = field(default_factory=list)  # closed: id + stored verdict
@@ -247,6 +262,8 @@ class CaseResult:
             "closed": self.closed,
             "would_close": self.would_close,
             "link": self.link,
+            "blocked": self.blocked,
+            "close": self.close,
             "wrong_targets": self.wrong_targets,
             "wrong_closes": self.wrong_closes,
             "twin_closes": self.twin_closes,
@@ -342,6 +359,36 @@ def _load_case(
             )
 
 
+def _pair_confidence(conn: sqlite3.Connection, a: str, b: str) -> float | None:
+    row = conn.execute(
+        "SELECT confidence FROM thread_links WHERE thread_id = ? AND linked_thread_id = ?",
+        tuple(sorted((a, b))),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def _explain_close(conn: sqlite3.Connection, closed: str, late: str) -> dict:
+    """How `closed` got done. Numbers and category names only."""
+    by = conn.execute("SELECT auto_closed_by FROM threads WHERE id = ?", (closed,)).fetchone()[0]
+    _, later = links.pair_order(conn, closed, by or late)
+    return {
+        "via": "pair" if by else "item",
+        "confidence": _pair_confidence(conn, closed, by or late),
+        "later_category": links.later_category(conn, later),
+    }
+
+
+def _explain_blocked(conn: sqlite3.Connection, settings: Settings, e: str, late: str) -> dict:
+    """Why auto_close left the 'resolved' pair open. Numbers and rule/category names only."""
+    earlier, later = links.pair_order(conn, e, late)
+    confidence = _pair_confidence(conn, e, late)
+    return {
+        "rule": links.close_blocker(conn, settings, earlier, later, confidence, BASE_TS),
+        "confidence": confidence,
+        "later_category": links.later_category(conn, later),
+    }
+
+
 def run_case(
     case: dict,
     llm,
@@ -423,6 +470,10 @@ def run_case(
         res.would_close = res.linked and case["earlier"]["category"] in CLOSABLE
         done = conn.execute("SELECT done FROM threads WHERE id = ?", (e,)).fetchone()
         res.closed = bool(done and done[0])
+        if res.closed:
+            res.close = _explain_close(conn, e, late)
+        elif case["kind"] == "positive" and res.link and res.link["resolves"]:
+            res.blocked = _explain_blocked(conn, settings, e, late)
         for other in others or ():
             tid = other["earlier"]["thread_id"]
             row = conn.execute("SELECT done FROM threads WHERE id = ?", (tid,)).fetchone()
@@ -431,7 +482,8 @@ def run_case(
             # a positive's twin copy is the request this mail does settle
             twin = case["kind"] == "positive" and same_request(case, other)
             link = stored_link(tid) or {"verdict": None, "resolves": None}
-            (res.twin_closes if twin else res.wrong_closes).append({"id": other["id"], **link})
+            entry = {"id": other["id"], **link, **_explain_close(conn, tid, late)}
+            (res.twin_closes if twin else res.wrong_closes).append(entry)
         return res
     finally:
         conn.close()

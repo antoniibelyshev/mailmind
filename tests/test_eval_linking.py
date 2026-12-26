@@ -174,7 +174,7 @@ def test_json_cases_list_fixture_ids_and_no_mail_text(capsys):
     out = json.loads(text)
     assert [c["id"] for c in out["cases"]] == [c["id"] for c in held2]
     keys = {"id", "kind", "scenario", "source", "linked", "closed", "would_close", "link"}
-    keys |= {"wrong_targets", "wrong_closes", "twin_closes"}
+    keys |= {"wrong_targets", "wrong_closes", "twin_closes", "blocked", "close"}
     assert all(set(c) == keys for c in out["cases"])
     assert {c["source"] for c in out["cases"]} >= {"labels", "llm"}
     closed = next(c for c in out["cases"] if c["closed"])
@@ -442,3 +442,91 @@ def test_llm_failures_thresholds():
     assert ev.llm_failures({"s": rep(0, 0)})
     assert ev.llm_failures({"s": rep(20, 3)})
     assert not ev.llm_failures({"s": rep(20, 2)})
+
+
+def _variant(case_id, confidence=0.95, later_category=None):
+    """A resolved pair with a chosen verdict confidence and later category (plain mode)."""
+    case = next(c for c in CASES if c["id"] == case_id)
+    if later_category:
+        case = {**case, "later": {**case["later"], "category": later_category}}
+
+    class Llm(ev.FixtureLLM):
+        def complete_json(self, **kw):
+            return {**super().complete_json(**kw), "confidence": confidence}
+
+    return case, Llm
+
+
+@pytest.mark.parametrize(
+    "confidence,category,rule",
+    [
+        (0.7, None, "low-confidence"),
+        (0.95, "needs-action", "later-asks-something"),
+        (0.95, "noise", "later-noise"),
+    ],
+)
+def test_resolved_but_open_positive_names_the_blocking_rule(confidence, category, rule):
+    case, llm = _variant("p04", confidence, category)
+    detail = ev.run_eval(llm, [case]).results[0].detail()
+    assert not detail["closed"] and detail["close"] is None
+    assert detail["blocked"] == {
+        "rule": rule,
+        "confidence": confidence,
+        "later_category": category or "fyi",
+    }
+
+
+def test_closed_positive_explains_the_close_and_has_no_blocker():
+    case, llm = _variant("p04")
+    detail = ev.run_eval(llm, [case]).results[0].detail()
+    assert detail["blocked"] is None
+    assert detail["close"] == {"via": "pair", "confidence": 0.95, "later_category": "fyi"}
+
+
+def test_json_cases_explanations_carry_no_mail_text(monkeypatch, capsys):
+    class NeedsAction(ev.FixtureTriageLLM):
+        def complete_json(self, **kw):
+            out = super().complete_json(**kw)
+            return {**out, "category": "needs-action"} if "category" in out else out
+
+    monkeypatch.setattr(ev, "FixtureTriageLLM", NeedsAction)
+    args = ["--triage", "--json", "--cases", "--fixtures", str(HELD2)]
+    assert ev.main(args) == 0
+    blocked = [c["blocked"] for c in json.loads(capsys.readouterr().out)["cases"] if c["blocked"]]
+    assert blocked and {b["rule"] for b in blocked} == {"later-asks-something"}
+    text = json.dumps(blocked)
+    mail = [
+        m[k] for c in _fixture("heldout2") for m in (c["earlier"], c["later"]) for k in _MAIL_FIELDS
+    ]
+    assert not [v for v in mail if v in text]
+    assert all(set(b) == {"rule", "confidence", "later_category"} for b in blocked)
+
+
+def test_old_request_in_a_linked_item_is_closed_with_it_and_reported_as_such():
+    """n29: the 61-day-old invoice's own pair never passes the window rule, but it is done when
+    another pair of the same linked item closes (`mark_done` closes the whole item)."""
+
+    class StaleCopy(ev.FixtureTriageLLM):
+        def complete_json(self, **kw):
+            if kw["tool_name"] != ev.triage.TOOL_NAME:
+                resolves = "Annual invoice due" not in kw["user"]  # own pair: only 'related'
+                return {"related": True, "resolves": resolves, "confidence": 0.99, "reason": "x"}
+            out = super().complete_json(**kw)
+            if "settles" in out:
+                out["settles"] = [t for t in _listed_ids(kw["user"]) if t != "n29-a"]
+            return out
+
+    cases = [c for c in CASES if c["id"] in ("n29", "p04")]
+    n29 = next(r for r in ev.run_eval(StaleCopy, cases, None, True, True).results if r.id == "n29")
+    assert n29.closed and n29.link["verdict"] == "related"
+    assert n29.close == {"via": "item", "confidence": 0.99, "later_category": "fyi"}
+    assert [(w["id"], w["via"]) for w in n29.wrong_closes] == [("p04", "pair")]
+
+
+def test_declared_same_request_is_not_a_distractor_false_close():
+    """p06 and n06 ask to pay the same invoice under different subjects."""
+    cases = [c for c in CASES if c["id"] in ("p06", "n06")]
+    p06 = next(
+        r for r in ev.run_eval(ResolvesEverything, cases, None, True, True).results if r.id == "p06"
+    )
+    assert [c["id"] for c in p06.twin_closes] == ["n06"] and p06.wrong_closes == []
