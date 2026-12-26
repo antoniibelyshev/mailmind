@@ -258,7 +258,9 @@ receipt). mailmind links such threads into one tracked item, but never by sender
    later mail is not yours, not noise and does not itself need action or a reply (such a mail
    keeps the item open), and the confidence is at least
    `[links] auto_close_confidence` (0.85), the earlier item is marked done locally (Gmail is not
-   touched) and linked to the later mail. `[links] auto_close = false` turns this off. Undo:
+   touched) and linked to the later mail. Nothing is closed when the linked item holds another
+   open request (needs-action/needs-reply, snoozed ones included), because closing applies to the
+   whole item. `[links] auto_close = false` turns this off. Undo:
    `mailmind reopen THREAD` (or the assistant / MCP `reopen_thread`) reopens it, re-triages it
    and never closes or links that pair again.
 
