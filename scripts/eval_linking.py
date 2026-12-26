@@ -11,9 +11,21 @@ resolves yes/no) is loaded into its own temp DB and run through the CURRENT `lin
 - would close:      linked positives whose earlier thread is needs-action / needs-reply
                     (linked and closable, whether or not auto_close then closed it)
 - closed:           positives whose earlier thread `links.auto_close` actually marked done
-- false closes:     negatives that would be closed (linked + closable) or were closed, plus
-                    other cases' earlier threads closed by the run (--distractors; except, in a
-                    positive case, an identical copy of the request it settles)
+- false closes:     the sum of three parts, each also reported on its own:
+                    false_closes_negative_closed (negatives auto_close closed),
+                    false_closes_negative_linked_only (negatives linked + closable that stayed
+                    open) and false_closes_distractor (other cases' earlier threads closed by
+                    the run, --distractors; except, in a positive case, the twin copy of the
+                    request it settles: same sender and subject)
+
+Accounting: a link alone closes nothing, so the goal "no false closes on unrelated mail" is
+gated on `actual_false_closes` (negatives closed + distractor closes). `false_closes`, which
+also counts the linked-only negatives, stays as the stricter count.
+
+`--json --cases` adds one entry per case, by fixture ids only (never mail text or model output):
+what the run linked and closed, the other cases it named (`wrong_targets`, twins included) and
+closed (`wrong_closes`; `twin_closes` are the excluded ones), and the stored verdict / resolves
+of the links behind them (null when none is stored with the later thread).
 
 Auto-close is always on here; its confidence and window settings are the configured ones.
 
@@ -40,7 +52,7 @@ production) and may name the wrong one. Wrong-target picks
 (the model names a different case's earlier thread) are reported and, added to the
 LLM-admitted negatives, form `llm_admitted_incl_wrong_target`.
 
-    uv run python scripts/eval_linking.py [--triage [--distractors]] [--real] [--json]
+    uv run python scripts/eval_linking.py [--triage [--distractors]] [--real] [--json [--cases]]
         [--fixtures PATH ...]
 """
 
@@ -86,8 +98,9 @@ def shuffled_open_items(seed: int = DISTRACTOR_SEED):
 
 
 def same_request(a: dict, b: dict) -> bool:
-    """Both cases start from the same earlier mail (twins: one resolved, one not)."""
-    return all(a["earlier"][k] == b["earlier"][k] for k in ("from", "subject", "body"))
+    """Both cases start from the same request (twins: one resolved, one not). Twin bodies may
+    differ in wording (a sign-off, a trailing phrase), so only sender and subject must match."""
+    return all(a["earlier"][k] == b["earlier"][k] for k in ("from", "subject"))
 
 
 class FixtureLLM:
@@ -216,8 +229,28 @@ class CaseResult:
     llm_errors: int = 0
     labels: bool = False  # found by find_candidates (before triage, in --triage mode)
     llm: bool = False  # named by the triage call (--triage mode)
-    wrong_targets: int = 0  # other cases' earlier threads the triage call named (--distractors)
-    wrong_closes: int = 0  # other cases' earlier threads the run closed (--distractors)
+    link: dict | None = None  # stored verdict of this case's own pair
+    # --distractors, other cases by fixture id:
+    wrong_targets: list[str] = field(default_factory=list)  # named by the triage call
+    wrong_closes: list[dict] = field(default_factory=list)  # closed: id + stored verdict
+    twin_closes: list[dict] = field(default_factory=list)  # closed but excluded (same_request)
+
+    def detail(self) -> dict:
+        """The `--cases` entry: fixture ids, flags and verdict names only, no mail text."""
+        source = "both" if self.labels and self.llm else "labels" if self.labels else None
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "scenario": self.scenario,
+            "source": source or ("llm" if self.llm else None),
+            "linked": self.linked,
+            "closed": self.closed,
+            "would_close": self.would_close,
+            "link": self.link,
+            "wrong_targets": self.wrong_targets,
+            "wrong_closes": self.wrong_closes,
+            "twin_closes": self.twin_closes,
+        }
 
 
 @dataclass
@@ -235,6 +268,9 @@ class Report:
         def rate(n: int, d: int) -> float:
             return round(n / d, 3) if d else 0.0
 
+        neg_closed = sum(r.closed for r in neg)
+        linked_only = sum(r.would_close and not r.closed for r in neg)
+        distractor = sum(len(r.wrong_closes) for r in self.results)
         out = {
             "positives": len(pos),
             "negatives": len(neg),
@@ -246,8 +282,11 @@ class Report:
             "negatives_same_sender": sum(r.admitted_by == "same-sender" for r in neg),
             "negatives_cross_sender": sum(r.admitted_by == "cross-sender" for r in neg),
             "false_links": sum(r.linked for r in neg),
-            "false_closes": sum(r.would_close or r.closed for r in neg)
-            + sum(r.wrong_closes for r in self.results),
+            "false_closes": neg_closed + linked_only + distractor,
+            "false_closes_negative_closed": neg_closed,
+            "false_closes_negative_linked_only": linked_only,
+            "false_closes_distractor": distractor,
+            "actual_false_closes": neg_closed + distractor,  # what the goal is gated on
             "llm_calls": sum(r.llm_calls for r in self.results),
             "llm_errors": sum(r.llm_errors for r in self.results),
         }
@@ -261,7 +300,7 @@ class Report:
             out["negatives_llm_admitted"] = sum(r.llm for r in neg)
             out["negatives_llm_only"] = sum(r.llm and not r.labels for r in neg)
         if self.distractors:
-            wrong = sum(r.wrong_targets for r in self.results)
+            wrong = sum(len(r.wrong_targets) for r in self.results)
             out["wrong_target_picks"] = wrong
             out["llm_admitted_incl_wrong_target"] = out["negatives_llm_admitted"] + wrong
         return out
@@ -314,6 +353,7 @@ def run_case(
     """`others` (--distractors): the other cases of the set; their earlier threads are loaded
     as open, triaged items next to this case's, and the triage call lists them all."""
     e, late = case["earlier"]["thread_id"], case["later"]["thread_id"]
+    case_of = {o["earlier"]["thread_id"]: o["id"] for o in others or ()}
     if case["earlier"]["subject"] == case["later"]["subject"]:
         raise ValueError(f"case {case['id']}: both threads have the same subject")
     conn = db.connect(workdir / f"{case['id']}.db")
@@ -359,7 +399,7 @@ def run_case(
                 triage.open_items = real_open_items
             named = {n for run in runs for ids in run.named.values() for n in ids}
             res.llm = e in named
-            res.wrong_targets = len(named - {e})
+            res.wrong_targets = sorted(case_of[t] for t in named - {e})
             res.candidate = res.labels or res.llm
             if res.llm and not res.labels:
                 res.admitted_by = "llm"
@@ -370,20 +410,28 @@ def run_case(
             links.auto_close(conn, settings, members, now=BASE_TS)
         res.llm_calls = getattr(llm, "calls", 0)
         res.llm_errors = getattr(llm, "errors", 0)
-        row = conn.execute(
-            "SELECT verdict FROM thread_links WHERE thread_id = ? AND linked_thread_id = ?",
-            tuple(sorted((e, late))),
-        ).fetchone()
-        res.linked = row is not None and row[0] in ("related", "resolved")
+
+        def stored_link(tid: str) -> dict | None:
+            row = conn.execute(
+                "SELECT verdict FROM thread_links WHERE thread_id = ? AND linked_thread_id = ?",
+                tuple(sorted((tid, late))),
+            ).fetchone()
+            return {"verdict": row[0], "resolves": row[0] == "resolved"} if row else None
+
+        res.link = stored_link(e)
+        res.linked = res.link is not None and res.link["verdict"] in ("related", "resolved")
         res.would_close = res.linked and case["earlier"]["category"] in CLOSABLE
         done = conn.execute("SELECT done FROM threads WHERE id = ?", (e,)).fetchone()
         res.closed = bool(done and done[0])
         for other in others or ():
-            if case["kind"] == "positive" and same_request(case, other):
-                continue  # an identical copy of the request this mail does settle
             tid = other["earlier"]["thread_id"]
             row = conn.execute("SELECT done FROM threads WHERE id = ?", (tid,)).fetchone()
-            res.wrong_closes += bool(row and row[0])
+            if not (row and row[0]):
+                continue
+            # a positive's twin copy is the request this mail does settle
+            twin = case["kind"] == "positive" and same_request(case, other)
+            link = stored_link(tid) or {"verdict": None, "resolves": None}
+            (res.twin_closes if twin else res.wrong_closes).append({"id": other["id"], **link})
         return res
     finally:
         conn.close()
@@ -425,7 +473,10 @@ def format_report(report: Report) -> str:
         f"negatives reaching the LLM: {s['negatives_with_candidate']} "
         f"(same-sender {s['negatives_same_sender']}, cross-sender {s['negatives_cross_sender']})",
         f"false links      : {s['false_links']}",
-        f"false closes     : {s['false_closes']}",
+        f"false closes     : {s['false_closes']} "
+        f"(negatives closed {s['false_closes_negative_closed']}, "
+        f"linked only {s['false_closes_negative_linked_only']}, "
+        f"other cases {s['false_closes_distractor']}; actual {s['actual_false_closes']})",
         f"LLM calls        : {s['llm_calls']} ({s['llm_errors']} failed)",
         "",
         "missed positives (no candidate):",
@@ -459,6 +510,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--json", action="store_true", help="print the summary as JSON")
     p.add_argument(
+        "--cases", action="store_true", help="with --json: add per-case results (fixture ids only)"
+    )
+    p.add_argument(
         "--real", action="store_true", help="use the real LLM (make_llm): one call per candidate"
     )
     p.add_argument(
@@ -474,6 +528,8 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     if args.distractors and not args.triage:
         p.error("--distractors needs --triage")
+    if args.cases and not args.json:
+        p.error("--cases needs --json")
     paths = args.fixtures or [FIXTURES]
     settings = Settings()
     if args.real:
@@ -496,6 +552,9 @@ def main(argv: list[str] | None = None) -> int:
         reports[path.name] = run_eval(factory, cases, settings, args.triage, args.distractors)
     if args.json:
         out = {n: r.summary() for n, r in reports.items()}
+        if args.cases:
+            for n, r in reports.items():
+                out[n]["cases"] = [c.detail() for c in r.results]
         print(json.dumps(out[paths[0].name] if len(paths) == 1 else out, indent=1))
     else:
         print("\n\n".join(f"== {n}\n{format_report(r)}" for n, r in reports.items()))
