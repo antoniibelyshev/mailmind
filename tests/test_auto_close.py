@@ -284,6 +284,46 @@ def test_no_close_when_later_is_not_newer_or_disabled(conn):
     assert _row(conn, "R")["done"] == 0
 
 
+def _second_request(conn, done=0, snoozed_until=None, category="needs-action"):
+    """O: a 61-day-old invoice of R's sender, linked into the item of the R/C pair."""
+    _msg(
+        conn,
+        "O",
+        "Hostline Billing <billing@hostline.example>",
+        "Annual invoice due",
+        "Please pay invoice INV-11002.",
+        61,
+    )
+    with conn:
+        conn.execute(
+            "UPDATE threads SET category = ?, done = ?, snoozed_until = ? WHERE id = 'O'",
+            (category, done, snoozed_until),
+        )
+        conn.execute("UPDATE threads SET category = 'fyi' WHERE id = 'C'")
+    links.store_verdict(conn, "R", "C", "resolved", 0.99, "r")
+    links.store_verdict(conn, "O", "C", "related", 0.99, "r")
+
+
+@pytest.mark.parametrize(
+    "category,snoozed_until",
+    [("needs-action", None), ("needs-reply", None), ("needs-action", NOW_MS)],
+)
+def test_no_close_when_item_has_another_open_request(conn, category, snoozed_until):
+    _second_request(conn, category=category, snoozed_until=snoozed_until)  # NOW_MS: far ahead
+    assert links.auto_close(conn, S, ["C"]) == []
+    for tid in ("R", "O"):
+        assert _row(conn, tid)["done"] == 0 and _row(conn, tid)["auto_closed_by"] is None
+
+
+@pytest.mark.parametrize("category,done", [("needs-action", 1), ("fyi", 0)])
+def test_closes_when_the_earlier_thread_is_the_only_open_request(conn, category, done):
+    _second_request(conn, category=category, done=done)
+    assert [c["id"] for c in links.auto_close(conn, S, ["C"])] == ["R"]
+    assert _row(conn, "R")["done"] == 1
+    assert state.reopen(conn, "R")["reopened"] == ["R"]
+    assert _row(conn, "R")["done"] == 0
+
+
 # --- undo -------------------------------------------------------------------------------------
 
 

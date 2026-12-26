@@ -1200,6 +1200,21 @@ def later_category(conn: sqlite3.Connection, later: sqlite3.Row) -> str | None:
     return head[0] if head else None
 
 
+def _has_other_requests(conn: sqlite3.Connection, earlier: str, later: str) -> bool:
+    """True if closing `earlier`'s linked item would also close another open request (snoozed
+    ones count; the settling `later` thread does not). `group_of` is the membership `regroup`
+    gives the item before `mark_done`."""
+    others = [m for m in group_of(conn, earlier) if m not in (earlier, later)]
+    if not others:
+        return False
+    row = conn.execute(
+        f"SELECT 1 FROM threads WHERE id IN ({','.join('?' * len(others))}) AND done = 0 "
+        f"AND category IN ({','.join('?' * len(CLOSABLE_CATEGORIES))}) LIMIT 1",
+        (*others, *CLOSABLE_CATEGORIES),
+    ).fetchone()
+    return row is not None
+
+
 def close_blocker(
     conn: sqlite3.Connection,
     settings: Settings,
@@ -1237,6 +1252,8 @@ def close_blocker(
         owner_addrs = owner_identity(conn)[0]
     if _from_owner(conn, later["id"], owner_addrs):
         return "later-from-owner"  # 3
+    if _has_other_requests(conn, earlier["id"], later["id"]):
+        return "item-has-other-requests"  # 7
     return None
 
 
@@ -1260,7 +1277,10 @@ def auto_close(
     4. the pair was a candidate (verdicts are only ever stored for candidates);
     5. the pair was never undone ('unlinked' replaces the verdict, so it is never 'resolved'
        again) and never closed before (idempotent across cycles);
-    6. the earlier thread's latest mail is at most [links] auto_close_window_days older.
+    6. the earlier thread's latest mail is at most [links] auto_close_window_days older;
+    7. the item holds no other open request (a thread other than the pair's, not done, snoozed
+       or not, needs-action or needs-reply): the rules above are checked for this pair only, so
+       the whole close is skipped, never applied to part of an item.
     Returns the closes made: [{"id", "by", "reason", "confidence"}]."""
     if not settings.link_auto_close:
         return []

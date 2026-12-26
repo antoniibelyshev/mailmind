@@ -242,3 +242,10 @@ positives. Next step: an owner-run repeat of the command above, then decide from
 (lower `auto_close_confidence`, or change how the later category gates the close). One
 candidate change does not depend on that run, for the owner to decide: have an auto-close
 skip (or apply its rules to) the other open requests of a linked item.
+
+Update (2026-12-26): on the owner's decision, `auto_close` now skips the close when the linked
+item has another open request (blocking rule `item-has-other-requests`), so the n29 `via: item`
+close above no longer happens. Not yet measured with a real model; the numbers above predate it.
+It also lowers `closed_rate` with `--distractors`: a positive whose request has a verbatim twin in
+another case now has two open requests in its item and stays open. With the scripted fake: 17/28,
+6/11 and 6/12 positives closed (before: all), below the 0.9 threshold above, which is unchanged.

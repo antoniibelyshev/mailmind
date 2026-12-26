@@ -80,11 +80,13 @@ def _fixture(name):
 
 
 MODES = {"plain": (False, False), "triage": (True, False), "distractors": (True, True)}
-# positives closed (of 28 / 11 / 12); plain mode closes only what the labels find (002/003)
+# positives closed (of 28 / 11 / 12); plain mode closes only what the labels find (002/003).
+# distractors: a verbatim twin of the request (another case's copy) is a second open request of
+# the item, so auto_close skips those positives
 CLOSED = {
-    "cases": {"plain": 27, "triage": 28, "distractors": 28},
-    "heldout": {"plain": 10, "triage": 11, "distractors": 11},
-    "heldout2": {"plain": 7, "triage": 12, "distractors": 12},
+    "cases": {"plain": 27, "triage": 28, "distractors": 17},
+    "heldout": {"plain": 10, "triage": 11, "distractors": 6},
+    "heldout2": {"plain": 7, "triage": 12, "distractors": 6},
 }
 
 
@@ -97,7 +99,7 @@ def test_closed_rate_and_false_closes_pinned(name, mode):
     s = report.summary()
     assert s["closed_rate"] == round(CLOSED[name][mode] / s["positives"], 3)
     assert s["false_closes"] == 0
-    if triage_mode:
+    if triage_mode and not distractors:
         assert s["closed_rate"] >= 0.9
 
 
@@ -123,20 +125,26 @@ class ResolvesEverything(ev.FixtureTriageLLM):
         return out
 
 
+@pytest.fixture
+def item_closes(monkeypatch):
+    """For the eval's accounting of item-wide closes: auto_close without its rule 7."""
+    monkeypatch.setattr(ev.links, "_has_other_requests", lambda *a: False)
+
+
 def test_real_closes_of_negatives_are_false_closes():
     report = ev.run_eval(ResolvesEverything, NEG)
     closed = sum(r.closed for r in report.results)
     assert closed > 0 and report.summary()["false_closes"] >= closed
 
 
-def test_closing_another_cases_request_is_a_false_close():
+def test_closing_another_cases_request_is_a_false_close(item_closes):
     report = ev.run_eval(ResolvesEverything, _fixture("heldout2"), None, True, True)
     wrong = sum(len(r.wrong_closes) for r in report.results)
     own = sum(r.would_close or r.closed for r in report.results if r.kind == "negative")
     assert wrong > 0 and report.summary()["false_closes"] == own + wrong
 
 
-def test_false_closes_split_into_parts_and_gate_on_actual_closes():
+def test_false_closes_split_into_parts_and_gate_on_actual_closes(item_closes):
     s = ev.run_eval(ResolvesEverything, _fixture("heldout2"), None, True, True).summary()
     closed, linked, other = (
         s[f"false_closes_{k}"] for k in ("negative_closed", "negative_linked_only", "distractor")
@@ -156,7 +164,7 @@ def test_negative_linked_but_not_closed_counts_only_in_the_strict_total():
     assert s["actual_false_closes"] == s["false_closes_negative_closed"] == 0
 
 
-def test_twin_copy_with_different_wording_is_not_a_false_close():
+def test_twin_copy_with_different_wording_is_not_a_false_close(item_closes):
     cases = [c for c in CASES if c["id"] in ("p01", "n01")]
     assert cases[0]["earlier"]["body"] != cases[1]["earlier"]["body"]
     report = ev.run_eval(ResolvesEverything, cases, None, True, True)
@@ -179,6 +187,7 @@ def test_json_cases_list_fixture_ids_and_no_mail_text(capsys):
     assert {c["source"] for c in out["cases"]} >= {"labels", "llm"}
     closed = next(c for c in out["cases"] if c["closed"])
     assert closed["link"] == {"verdict": "resolved", "resolves": True}
+    assert "item-has-other-requests" in {c["blocked"]["rule"] for c in out["cases"] if c["blocked"]}
     mail = [m[k] for c in held2 for m in (c["earlier"], c["later"]) for k in _MAIL_FIELDS]
     mail += [m["thread_id"] for c in held2 for m in (c["earlier"], c["later"])]
     assert not [v for v in mail if v in text or json.dumps(v)[1:-1] in text]
@@ -187,7 +196,7 @@ def test_json_cases_list_fixture_ids_and_no_mail_text(capsys):
 _MAIL_FIELDS = ("from", "subject", "body")
 
 
-def test_json_cases_name_wrong_targets_and_closes_by_fixture_id(monkeypatch, capsys):
+def test_json_cases_name_wrong_targets_and_closes_by_fixture_id(item_closes, monkeypatch, capsys):
     monkeypatch.setattr(ev, "FixtureTriageLLM", ResolvesEverything)
     args = ["--triage", "--distractors", "--json", "--cases", "--fixtures", str(HELD2)]
     assert ev.main(args) == 0
@@ -502,9 +511,9 @@ def test_json_cases_explanations_carry_no_mail_text(monkeypatch, capsys):
     assert all(set(b) == {"rule", "confidence", "later_category"} for b in blocked)
 
 
-def test_old_request_in_a_linked_item_is_closed_with_it_and_reported_as_such():
-    """n29: the 61-day-old invoice's own pair never passes the window rule, but it is done when
-    another pair of the same linked item closes (`mark_done` closes the whole item)."""
+def test_old_request_in_a_linked_item_keeps_it_open_and_is_reported_as_such():
+    """n29: the 61-day-old invoice is in the same linked item as p04's request, so p04's pair
+    closes nothing (`mark_done` would close the whole item)."""
 
     class StaleCopy(ev.FixtureTriageLLM):
         def complete_json(self, **kw):
@@ -518,12 +527,11 @@ def test_old_request_in_a_linked_item_is_closed_with_it_and_reported_as_such():
 
     cases = [c for c in CASES if c["id"] in ("n29", "p04")]
     n29 = next(r for r in ev.run_eval(StaleCopy, cases, None, True, True).results if r.id == "n29")
-    assert n29.closed and n29.link["verdict"] == "related"
-    assert n29.close == {"via": "item", "confidence": 0.99, "later_category": "fyi"}
-    assert [(w["id"], w["via"]) for w in n29.wrong_closes] == [("p04", "pair")]
+    assert not n29.closed and n29.link["verdict"] == "related"
+    assert n29.wrong_closes == []  # p04's request, in the same item, stays open too
 
 
-def test_declared_same_request_is_not_a_distractor_false_close():
+def test_declared_same_request_is_not_a_distractor_false_close(item_closes):
     """p06 and n06 ask to pay the same invoice under different subjects."""
     cases = [c for c in CASES if c["id"] in ("p06", "n06")]
     p06 = next(
