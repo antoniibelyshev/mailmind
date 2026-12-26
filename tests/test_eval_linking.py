@@ -131,9 +131,80 @@ def test_real_closes_of_negatives_are_false_closes():
 
 def test_closing_another_cases_request_is_a_false_close():
     report = ev.run_eval(ResolvesEverything, _fixture("heldout2"), None, True, True)
-    wrong = sum(r.wrong_closes for r in report.results)
+    wrong = sum(len(r.wrong_closes) for r in report.results)
     own = sum(r.would_close or r.closed for r in report.results if r.kind == "negative")
     assert wrong > 0 and report.summary()["false_closes"] == own + wrong
+
+
+def test_false_closes_split_into_parts_and_gate_on_actual_closes():
+    s = ev.run_eval(ResolvesEverything, _fixture("heldout2"), None, True, True).summary()
+    closed, linked, other = (
+        s[f"false_closes_{k}"] for k in ("negative_closed", "negative_linked_only", "distractor")
+    )
+    assert closed > 0 and other > 0
+    assert closed + linked + other == s["false_closes"]
+    assert s["actual_false_closes"] == closed + other
+
+
+def test_negative_linked_but_not_closed_counts_only_in_the_strict_total():
+    class RelatedOnly:
+        def complete_json(self, **kw):
+            return {"related": True, "resolves": False, "confidence": 0.99, "reason": "x"}
+
+    s = ev.run_eval(lambda case: RelatedOnly(), NEG).summary()
+    assert s["false_closes"] == s["false_closes_negative_linked_only"] > 0
+    assert s["actual_false_closes"] == s["false_closes_negative_closed"] == 0
+
+
+def test_twin_copy_with_different_wording_is_not_a_false_close():
+    cases = [c for c in CASES if c["id"] in ("p01", "n01")]
+    assert cases[0]["earlier"]["body"] != cases[1]["earlier"]["body"]
+    report = ev.run_eval(ResolvesEverything, cases, None, True, True)
+    pos, neg = report.results
+    assert [c["id"] for c in pos.twin_closes] == ["n01"] and pos.wrong_closes == []
+    # the negative's mail settles neither copy
+    assert [c["id"] for c in neg.wrong_closes] == ["p01"] and neg.twin_closes == []
+
+
+def test_json_cases_list_fixture_ids_and_no_mail_text(capsys):
+    held2 = _fixture("heldout2")
+    args = ["--triage", "--distractors", "--json", "--cases", "--fixtures", str(HELD2)]
+    assert ev.main(args) == 0
+    text = capsys.readouterr().out
+    out = json.loads(text)
+    assert [c["id"] for c in out["cases"]] == [c["id"] for c in held2]
+    keys = {"id", "kind", "scenario", "source", "linked", "closed", "would_close", "link"}
+    keys |= {"wrong_targets", "wrong_closes", "twin_closes"}
+    assert all(set(c) == keys for c in out["cases"])
+    assert {c["source"] for c in out["cases"]} >= {"labels", "llm"}
+    closed = next(c for c in out["cases"] if c["closed"])
+    assert closed["link"] == {"verdict": "resolved", "resolves": True}
+    mail = [m[k] for c in held2 for m in (c["earlier"], c["later"]) for k in _MAIL_FIELDS]
+    mail += [m["thread_id"] for c in held2 for m in (c["earlier"], c["later"])]
+    assert not [v for v in mail if v in text or json.dumps(v)[1:-1] in text]
+
+
+_MAIL_FIELDS = ("from", "subject", "body")
+
+
+def test_json_cases_name_wrong_targets_and_closes_by_fixture_id(monkeypatch, capsys):
+    monkeypatch.setattr(ev, "FixtureTriageLLM", ResolvesEverything)
+    args = ["--triage", "--distractors", "--json", "--cases", "--fixtures", str(HELD2)]
+    assert ev.main(args) == 0
+    cases = json.loads(capsys.readouterr().out)["cases"]
+    ids = {c["id"] for c in _fixture("heldout2")}
+    targets = [t for c in cases for t in c["wrong_targets"]]
+    closes = [w for c in cases for w in c["wrong_closes"]]
+    assert targets and set(targets) <= ids
+    assert closes and {w["id"] for w in closes} <= ids
+    assert {"verdict": "resolved", "resolves": True} in [
+        {k: w[k] for k in ("verdict", "resolves")} for w in closes
+    ]
+
+
+def test_cases_flag_needs_json():
+    with pytest.raises(SystemExit):
+        ev.main(["--cases"])
 
 
 @pytest.mark.parametrize("triage_mode", [False, True])

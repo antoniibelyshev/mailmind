@@ -22,7 +22,27 @@ With labels + llm combined (`recall_by_source.combined`):
 
 The owner-run command below also reports `closed_rate` (positives whose request the
 production `links.auto_close` actually closed) and `false_closes`. The auto-close goal needs
-**`closed_rate` ≥ 0.9 and `false_closes` = 0 on every set**.
+**`closed_rate` ≥ 0.9 and `actual_false_closes` = 0 on every set** (see Accounting).
+
+## Accounting
+`false_closes` is the sum of three parts, each reported on its own:
+
+- `false_closes_negative_closed`: negatives whose request `auto_close` really closed;
+- `false_closes_negative_linked_only`: negatives linked to a closable request that stayed
+  open (would-close);
+- `false_closes_distractor`: other cases' earlier threads closed by the run.
+
+Decision: a link alone does not count against the goal "no false closes on unrelated mail",
+because nothing is closed. The goal is gated on `actual_false_closes` (negatives closed +
+distractor closes). `false_closes` stays as the stricter count and should still be read: a
+linked-only negative is a wrong link (also in `false_links`).
+
+Twin fix: in a positive case, closing the twin case's copy of the same request is not a false
+close. The script used to require identical bodies, but 15 twin pairs in `cases.json` and 4 in
+`heldout.json` differ in wording (a sign-off, a trailing phrase), so a correct close of the
+twin counted as false. Twins are now matched by sender and subject. Distractor counts from
+earlier runs are therefore not comparable; `--cases` lists the excluded closes as
+`twin_closes`.
 
 Missed on any set: the toggle stays off by default and the code is reverted or left
 experimental, as the follow-up task decides. Never tune the prompt against the fixture strings.
@@ -70,17 +90,18 @@ Command, from the repository root on the owner's machine (logged-in Claude Code 
 forced on by the script, the config file needs no change):
 
 ```
-uv run python scripts/eval_linking.py --triage --distractors --real --json \
+uv run python scripts/eval_linking.py --triage --distractors --real --json --cases \
   --fixtures tests/fixtures/linking/cases.json \
   --fixtures tests/fixtures/linking/heldout.json \
   --fixtures tests/fixtures/linking/heldout2.json \
   > docs/experiments/004-result.json
 ```
 
-- **Privacy rule:** the result records only aggregate numbers (counts and rates). Never
+- **Privacy rule:** the result records aggregate numbers (counts and rates) and, with
+  `--cases`, per-case diagnosis by fixture case id (scenario, flags, verdict names). Never
   copy subjects, senders or bodies from the owner's mail into the result, this record or
-  any commit. `docs/experiments/*-result*.json` is gitignored; commit only a hand-written
-  summary of the aggregates.
+  any commit. The result file stays gitignored (`docs/experiments/*-result*.json`); commit
+  only a hand-written summary.
 - `--distractors` is the realistic measurement: in real use up to 40 open items are listed,
   so the triage call can pick the wrong one. The threshold counts wrong-target picks as
   LLM-admitted negatives (`llm_admitted_incl_wrong_target`).
@@ -111,9 +132,10 @@ uv run python scripts/eval_linking.py --triage --distractors --real --json \
 - Fake-run closes: `closed_rate` 1.0 and `false_closes` 0 on all three sets with `--triage`
   (with and without `--distractors`); plain mode (labels only) closes 96.4% / 90.9% / 58.3%.
   A fake run proves the plumbing and the close rules, **not the model**.
-- Twin cases share one earlier mail (a resolved and an unresolved variant). With
-  `--distractors`, a positive case closing the identical copy of its own request is not
-  counted as a false close; every other close of another case's thread is.
+- Twin cases start from the same request (a resolved and an unresolved variant; same sender
+  and subject, the wording may differ). With `--distractors`, a positive case closing its
+  twin's copy is not counted as a false close; every other close of another case's thread is.
+  `wrong_target_picks` still counts a named twin copy (the threshold definition is unchanged).
 
 ## Results
 _To be filled in from `docs/experiments/004-result.json` by a later task._
