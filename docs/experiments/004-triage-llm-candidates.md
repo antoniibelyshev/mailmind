@@ -40,9 +40,9 @@ linked-only negative is a wrong link (also in `false_links`).
 Twin fix: in a positive case, closing the twin case's copy of the same request is not a false
 close. The script used to require identical bodies, but 15 twin pairs in `cases.json` and 4 in
 `heldout.json` differ in wording (a sign-off, a trailing phrase), so a correct close of the
-twin counted as false. Twins are now matched by sender and subject. Distractor counts from
-earlier runs are therefore not comparable; `--cases` lists the excluded closes as
-`twin_closes`.
+twin counted as false. Twins are matched by sender and subject (or `same_request_as`).
+Since TASK-8 (see the end of this record) `--distractors` does not load twins of the case's own
+request at all, so there is nothing to exclude and `twin_closes` is gone from `--cases`.
 
 Missed on any set: the toggle stays off by default and the code is reverted or left
 experimental, as the follow-up task decides. Never tune the prompt against the fixture strings.
@@ -78,7 +78,8 @@ experimental, as the follow-up task decides. Never tune the prompt against the f
   `llm`: named by the triage call; `both`: both; `combined`: either),
   `negatives_llm_admitted` and `negatives_llm_only`. `--fixtures` is repeatable; with several
   files `--json` prints one summary per file name. `--distractors` (with `--triage`): each
-  case's DB also holds the earlier threads of the set's other cases (open, triaged); the
+  case's DB also holds the earlier threads of the set's other cases (open, triaged), except
+  twins of its own request (see Accounting); the
   triage call lists the eligible ones (30-day window as in production), shuffled with a fixed
   seed and capped at 40. Adds `wrong_target_picks` and `llm_admitted_incl_wrong_target`. Fake for tests: `FixtureTriageLLM` (names
   exactly the labelled earlier thread when listed and the case resolves).
@@ -111,7 +112,7 @@ uv run python scripts/eval_linking.py --triage --distractors --real --json --cas
   mailmind DB is never opened); resultFile: `docs/experiments/004-result.json`.
 - Expected cost: one triage call per fixture case (58 + 22 + 24 = 104), one more per case
   linked through `settles`, plus one verdict call per uncached candidate pair. The fake run
-  with `--distractors` makes 252 calls in total (145 + 51 + 56: 111 triage + 141 verdicts,
+  with `--distractors` makes 189 calls in total (107 + 38 + 44;
   more verdicts than without distractors because the other cases' earlier threads add label
   candidates); the real run adds one verdict per wrong or negative pick.
 
@@ -133,9 +134,8 @@ uv run python scripts/eval_linking.py --triage --distractors --real --json --cas
   (with and without `--distractors`); plain mode (labels only) closes 96.4% / 90.9% / 58.3%.
   A fake run proves the plumbing and the close rules, **not the model**.
 - Twin cases start from the same request (a resolved and an unresolved variant; same sender
-  and subject, the wording may differ). With `--distractors`, a positive case closing its
-  twin's copy is not counted as a false close; every other close of another case's thread is.
-  `wrong_target_picks` still counts a named twin copy (the threshold definition is unchanged).
+  and subject, the wording may differ). With `--distractors`, no case loads a twin of its own
+  request; every close of another case's thread counts as a false close.
 
 ## Results
 Run 2026-12-26 by the owner's helper on main `9162a29`: real Claude, the owner's config,
@@ -249,3 +249,21 @@ close above no longer happens. Not yet measured with a real model; the numbers a
 It also lowers `closed_rate` with `--distractors`: a positive whose request has a verbatim twin in
 another case now has two open requests in its item and stays open. With the scripted fake: 17/28,
 6/11 and 6/12 positives closed (before: all), below the 0.9 threshold above, which is unchanged.
+
+### Twins are no longer distractors (TASK-8, 2026-12-26)
+A twin in the case's DB was this case's own request stored twice, an eval artifact: the copy was
+linked into the item as a second open request and rule `item-has-other-requests` skipped the
+close whatever the model did. `scripts/eval_linking.py --distractors` now leaves twins of the
+case's own earlier thread (`same_request`) out; the other distractors stay, and `auto_close`, the
+thresholds and the prompts are unchanged. A negative case keeps its own copy of the request, so
+closing it still counts (`false_closes_negative_closed`).
+
+- **Earlier `--distractors` numbers (runs 1 and 2, and the fake's 17/28, 6/11, 6/12 above) are
+  not comparable** with numbers from now on: the lists, the wrong-target picks, the closes and
+  the call counts differ.
+- Scripted fake, `--triage` with and without `--distractors`: `closed_rate` 1.0 and
+  `actual_false_closes` 0 on all three sets (pinned in `tests/test_eval_linking.py`).
+- **No real-model run has measured this change**; the verdict above stands.
+- Known limit: two copies of *another* case's request are both still loaded. If they end up in
+  one item, rule `item-has-other-requests` keeps it open, so distractor false closes can be
+  understated compared with a mailbox that holds that request once.
