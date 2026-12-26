@@ -731,6 +731,7 @@
    "id": "n06",
    "kind": "negative",
    "scenario": "invoice-same-amount-other-vendor",
+   "same_request_as": "p06",
    "earlier": {
     "thread_id": "n06-a",
     "from": "Hostline Billing <noreply@hostline.example>",
