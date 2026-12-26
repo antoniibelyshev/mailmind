@@ -1,7 +1,7 @@
 # 004 — The triage call names which open request a new mail settles (LLM candidates)
 
-Status: **built, awaiting the owner-run measurement.** No real LLM was called while building
-this; the numbers below the threshold are filled in by a later task from the job result.
+Status: **measured 2026-12-26, threshold missed.** No real LLM was called while building
+this; the Results and Verdict sections record the later owner-run measurement.
 
 ## Hypothesis
 Records 002 and 003 show deterministic content labels are precise but miss unseen shapes
@@ -116,13 +116,38 @@ uv run python scripts/eval_linking.py --triage --distractors --real --json \
   counted as a false close; every other close of another case's thread is.
 
 ## Results
-_To be filled in from `docs/experiments/004-result.json` by a later task._
+Run 2026-12-26 by the owner's helper on main `9162a29`: real Claude, the owner's config,
+`--triage --distractors --real`, 0 LLM errors. The three fixture sets ran as separate processes
+in parallel; otherwise as the documented command. Only the aggregates below are available
+(no per-case detail; labels-only and llm-only recall are not recorded). "LLM-admitted
+negatives" is `llm_admitted_incl_wrong_target`.
 
-| set | labels | llm | combined | LLM-admitted negatives | verdict |
-|---|---|---|---|---|---|
-| original (`cases.json`) | | | | | |
-| held-out (`heldout.json`) | | | | | |
-| held-out-2 (`heldout2.json`) | | | | | |
+| set | closed_rate | false_closes | combined recall | LLM-admitted negatives | false_links | LLM calls |
+|---|---|---|---|---|---|---|
+| original (`cases.json`) | 0.857 | 18 | 1.0 | 0 | 5 | 145 |
+| held-out (`heldout.json`) | 0.818 | 7 | 1.0 | 3 | 1 | 55 |
+| held-out-2 (`heldout2.json`) | 0.75 | 2 | 0.917 | 4 | 2 | 58 |
 
 ## Verdict
-_Pending the owner-run job._
+**Missed.**
+
+| set | candidate-recall threshold | auto-close threshold |
+|---|---|---|
+| original (`cases.json`) | met | missed |
+| held-out (`heldout.json`) | met | missed |
+| held-out-2 (`heldout2.json`) | missed | missed |
+
+- Candidate recall (combined ≥ 90% and LLM-admitted negatives ≤ 3 on every set): missed.
+  held-out-2 has 91.7% recall but 4 LLM-admitted negatives (> 3).
+- Auto-close goal (`closed_rate` ≥ 0.9 and `false_closes` = 0 on every set): missed on all
+  three sets.
+- `[links] llm_candidates` stays `false` by default. The code stays in as experimental,
+  behind the toggle.
+
+Observation: on `cases.json` the triage call named 0 wrong targets and admitted 0 negatives,
+yet there were 18 false closes and 5 false links. So most false closes are not from `settles`
+picks: they come from the per-pair verdict / `auto_close` path, or from other cases' earlier
+threads (distractors) being closed (`wrong_closes`). `false_closes` also counts negatives that
+were only linked (`would_close`), not just ones actually closed (`Report.summary` in
+`scripts/eval_linking.py`). Which cases are affected is unknown until a per-case diagnosis
+(a separate task).
