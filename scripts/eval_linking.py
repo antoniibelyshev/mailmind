@@ -15,23 +15,22 @@ resolves yes/no) is loaded into its own temp DB and run through the CURRENT `lin
                     false_closes_negative_closed (negatives auto_close closed),
                     false_closes_negative_linked_only (negatives linked + closable that stayed
                     open) and false_closes_distractor (other cases' earlier threads closed by
-                    the run, --distractors; except, in a positive case, the twin copy of the
-                    request it settles: same sender and subject)
+                    the run, --distractors)
 
 Accounting: a link alone closes nothing, so the goal "no false closes on unrelated mail" is
 gated on `actual_false_closes` (negatives closed + distractor closes). `false_closes`, which
 also counts the linked-only negatives, stays as the stricter count.
 
 `--json --cases` adds one entry per case, by fixture ids only (never mail text or model output):
-what the run linked and closed, the other cases it named (`wrong_targets`, twins included) and
-closed (`wrong_closes`; `twin_closes` are the excluded ones), and the stored verdict / resolves
+what the run linked and closed, the other cases it named (`wrong_targets`) and
+closed (`wrong_closes`), and the stored verdict / resolves
 of the links behind them (null when none is stored with the later thread).
 
 It also explains the close step. A positive whose own pair is 'resolved' but stayed open has
 `blocked`: the first `links.auto_close` rule that stops the pair (`links.close_blocker`; rule null
 means nothing stops it, so auto_close never saw it), its confidence and the later thread's
 triaged category. Every actual close (`close` of the case's own earlier thread, and each
-`wrong_closes` / `twin_closes` entry) has `via`: 'pair' (auto_close closed this thread's pair) or
+`wrong_closes` entry) has `via`: 'pair' (auto_close closed this thread's pair) or
 'item' (closed only as a member of a linked item whose other pair closed; no rule is applied to
 it), with the confidence of its pair with the later thread (null: never assessed) and the later
 category.
@@ -55,11 +54,13 @@ costs one triage call per case, one more per case linked through `settles`, plus
 call per uncached candidate pair.
 
 `--distractors` (with `--triage`) makes the measurement realistic: each case runs in a DB that
-also holds the earlier threads of every other case of the set, so the triage call lists them
+also holds the earlier threads of the set's other cases, so the triage call lists them
 all (open needs_action/needs_reply ones, shuffled with a fixed seed, capped at 40 as in
 production) and may name the wrong one. Wrong-target picks
 (the model names a different case's earlier thread) are reported and, added to the
-LLM-admitted negatives, form `llm_admitted_incl_wrong_target`.
+LLM-admitted negatives, form `llm_admitted_incl_wrong_target`. A twin of the case's own earlier
+thread (`same_request`: same sender and subject, or `same_request_as`) is not loaded: it is this
+request stored twice, and as a second open request of the item it would block the close.
 
     uv run python scripts/eval_linking.py [--triage [--distractors]] [--real] [--json [--cases]]
         [--fixtures PATH ...]
@@ -248,7 +249,6 @@ class CaseResult:
     # --distractors, other cases by fixture id:
     wrong_targets: list[str] = field(default_factory=list)  # named by the triage call
     wrong_closes: list[dict] = field(default_factory=list)  # closed: id + stored verdict
-    twin_closes: list[dict] = field(default_factory=list)  # closed but excluded (same_request)
 
     def detail(self) -> dict:
         """The `--cases` entry: fixture ids, flags and verdict names only, no mail text."""
@@ -266,7 +266,6 @@ class CaseResult:
             "close": self.close,
             "wrong_targets": self.wrong_targets,
             "wrong_closes": self.wrong_closes,
-            "twin_closes": self.twin_closes,
         }
 
 
@@ -398,7 +397,10 @@ def run_case(
     others: list[dict] | None = None,
 ) -> CaseResult:
     """`others` (--distractors): the other cases of the set; their earlier threads are loaded
-    as open, triaged items next to this case's, and the triage call lists them all."""
+    as open, triaged items next to this case's, and the triage call lists them all. Twins of
+    this case's own request (`same_request`) are left out."""
+    if others is not None:
+        others = [o for o in others if not same_request(case, o)]
     e, late = case["earlier"]["thread_id"], case["later"]["thread_id"]
     case_of = {o["earlier"]["thread_id"]: o["id"] for o in others or ()}
     if case["earlier"]["subject"] == case["later"]["subject"]:
@@ -479,11 +481,9 @@ def run_case(
             row = conn.execute("SELECT done FROM threads WHERE id = ?", (tid,)).fetchone()
             if not (row and row[0]):
                 continue
-            # a positive's twin copy is the request this mail does settle
-            twin = case["kind"] == "positive" and same_request(case, other)
             link = stored_link(tid) or {"verdict": None, "resolves": None}
             entry = {"id": other["id"], **link, **_explain_close(conn, tid, late)}
-            (res.twin_closes if twin else res.wrong_closes).append(entry)
+            res.wrong_closes.append(entry)
         return res
     finally:
         conn.close()

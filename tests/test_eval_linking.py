@@ -81,12 +81,10 @@ def _fixture(name):
 
 MODES = {"plain": (False, False), "triage": (True, False), "distractors": (True, True)}
 # positives closed (of 28 / 11 / 12); plain mode closes only what the labels find (002/003).
-# distractors: a verbatim twin of the request (another case's copy) is a second open request of
-# the item, so auto_close skips those positives
 CLOSED = {
-    "cases": {"plain": 27, "triage": 28, "distractors": 17},
-    "heldout": {"plain": 10, "triage": 11, "distractors": 6},
-    "heldout2": {"plain": 7, "triage": 12, "distractors": 6},
+    "cases": {"plain": 27, "triage": 28, "distractors": 28},
+    "heldout": {"plain": 10, "triage": 11, "distractors": 11},
+    "heldout2": {"plain": 7, "triage": 12, "distractors": 12},
 }
 
 
@@ -99,8 +97,8 @@ def test_closed_rate_and_false_closes_pinned(name, mode):
     s = report.summary()
     assert s["closed_rate"] == round(CLOSED[name][mode] / s["positives"], 3)
     assert s["false_closes"] == 0
-    if triage_mode and not distractors:
-        assert s["closed_rate"] >= 0.9
+    if triage_mode:  # the auto-close threshold of record 004
+        assert s["closed_rate"] >= 0.9 and s["actual_false_closes"] == 0
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -164,14 +162,46 @@ def test_negative_linked_but_not_closed_counts_only_in_the_strict_total():
     assert s["actual_false_closes"] == s["false_closes_negative_closed"] == 0
 
 
-def test_twin_copy_with_different_wording_is_not_a_false_close(item_closes):
+@pytest.mark.parametrize("own,twin", [("p01", "n01"), ("p06", "n06")])
+def test_twins_of_the_own_request_are_not_loaded_as_distractors(own, twin, tmp_path):
+    """p01/n01: same sender and subject, other wording; p06/n06: declared `same_request_as`."""
+    by_id = {c["id"]: c for c in CASES}
+    for a, b in ((own, twin), (twin, own)):
+        case, others = by_id[a], [by_id[b], by_id["p19"]]
+        settings = ev.Settings(link_llm_candidates=True)
+        ev.run_case(case, ev.FixtureTriageLLM(case), settings, tmp_path, True, others)
+        conn = ev.db.connect(tmp_path / f"{a}.db")
+        loaded = {r[0] for r in conn.execute("SELECT id FROM threads")}
+        conn.close()
+        assert loaded == {case["earlier"]["thread_id"], case["later"]["thread_id"], "p19-a"}
+
+
+def test_leaving_out_the_twin_still_counts_a_negatives_false_close():
+    """A negative's twin is the positive's request: its own copy of it stays, and a bad model
+    closing it is counted (the twin would have blocked that close as a second open request)."""
     cases = [c for c in CASES if c["id"] in ("p01", "n01")]
-    assert cases[0]["earlier"]["body"] != cases[1]["earlier"]["body"]
     report = ev.run_eval(ResolvesEverything, cases, None, True, True)
-    pos, neg = report.results
-    assert [c["id"] for c in pos.twin_closes] == ["n01"] and pos.wrong_closes == []
-    # the negative's mail settles neither copy
-    assert [c["id"] for c in neg.wrong_closes] == ["p01"] and neg.twin_closes == []
+    assert report.results[1].closed
+    assert report.summary()["actual_false_closes"] == 1
+
+
+def test_different_open_request_in_the_item_still_blocks_the_close():
+    """A second invoice from p04's sender is not p04's request, so it is loaded and, once linked
+    into the item, production auto_close skips p04's pair."""
+
+    class LinksEverything(ev.FixtureTriageLLM):
+        def complete_json(self, **kw):
+            if kw["tool_name"] != ev.triage.TOOL_NAME:
+                own = "Second invoice" not in kw["user"]
+                return {"related": True, "resolves": own, "confidence": 0.99, "reason": "x"}
+            return super().complete_json(**kw)
+
+    p04 = next(c for c in CASES if c["id"] == "p04")
+    earlier = {**p04["earlier"], "thread_id": "other-a", "subject": "Second invoice"}
+    other = {**p04, "id": "other", "earlier": earlier}
+    res = ev.run_eval(LinksEverything, [p04, other], None, True, True).results[0]
+    assert res.linked and not res.closed
+    assert res.blocked["rule"] == "item-has-other-requests"
 
 
 def test_json_cases_list_fixture_ids_and_no_mail_text(capsys):
@@ -182,12 +212,11 @@ def test_json_cases_list_fixture_ids_and_no_mail_text(capsys):
     out = json.loads(text)
     assert [c["id"] for c in out["cases"]] == [c["id"] for c in held2]
     keys = {"id", "kind", "scenario", "source", "linked", "closed", "would_close", "link"}
-    keys |= {"wrong_targets", "wrong_closes", "twin_closes", "blocked", "close"}
+    keys |= {"wrong_targets", "wrong_closes", "blocked", "close"}
     assert all(set(c) == keys for c in out["cases"])
     assert {c["source"] for c in out["cases"]} >= {"labels", "llm"}
     closed = next(c for c in out["cases"] if c["closed"])
     assert closed["link"] == {"verdict": "resolved", "resolves": True}
-    assert "item-has-other-requests" in {c["blocked"]["rule"] for c in out["cases"] if c["blocked"]}
     mail = [m[k] for c in held2 for m in (c["earlier"], c["later"]) for k in _MAIL_FIELDS]
     mail += [m["thread_id"] for c in held2 for m in (c["earlier"], c["later"])]
     assert not [v for v in mail if v in text or json.dumps(v)[1:-1] in text]
@@ -529,12 +558,3 @@ def test_old_request_in_a_linked_item_keeps_it_open_and_is_reported_as_such():
     n29 = next(r for r in ev.run_eval(StaleCopy, cases, None, True, True).results if r.id == "n29")
     assert not n29.closed and n29.link["verdict"] == "related"
     assert n29.wrong_closes == []  # p04's request, in the same item, stays open too
-
-
-def test_declared_same_request_is_not_a_distractor_false_close(item_closes):
-    """p06 and n06 ask to pay the same invoice under different subjects."""
-    cases = [c for c in CASES if c["id"] in ("p06", "n06")]
-    p06 = next(
-        r for r in ev.run_eval(ResolvesEverything, cases, None, True, True).results if r.id == "p06"
-    )
-    assert [c["id"] for c in p06.twin_closes] == ["n06"] and p06.wrong_closes == []
