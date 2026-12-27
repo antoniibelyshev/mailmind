@@ -365,12 +365,12 @@ def test_gmail_step_reuses_existing_client_file(tmp_path):
 
 
 def test_wizard_rerun_when_all_done_changes_nothing_without_tty(tmp_path):
-    ctx = make_ctx(tmp_path, tty=False, env=TG_ENV)
+    bins = {"mailmind": MAILMIND_BIN}
+    ctx = make_ctx(tmp_path, answers=["y"], tty=False, env=TG_ENV, which=bins.get)
     write_config(ctx, tmp_path)
     assert setup.ConfigStep().run(ctx).ok
-    unit = setup.ServiceStep()._unit_file(ctx)
-    unit.parent.mkdir(parents=True)
-    unit.write_text("[Service]\n")
+    assert setup.ServiceStep().run(ctx).ok
+    ctx.io.prompts.clear()
     before = ctx.config_path.read_text()
     assert setup.run_wizard(ctx) == 0
     assert ctx.config_path.read_text() == before
@@ -579,14 +579,69 @@ def test_service_linux_done_needs_unit_enabled_and_active(tmp_path):
     ctx, _ = svc_ctx(tmp_path)
     step = setup.ServiceStep()
     assert not step.is_done(ctx)  # no unit file
-    unit = step._unit_file(ctx)
-    unit.parent.mkdir(parents=True)
-    unit.write_text("[Service]\n")
+    assert step.run(ctx).ok
     assert step.is_done(ctx)
     ctx.run_cmd = FakeRunner({("systemctl", "--user", "is-enabled"): (1, "disabled")})
     assert not step.is_done(ctx)
     ctx.run_cmd = FakeRunner(LINUX_NOT_RUNNING)
     assert not step.is_done(ctx)
+
+
+def _append(path, text):
+    path.write_text((path.read_text() if path.exists() else "") + text)
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+@pytest.mark.parametrize("change", ["llm", "env", "other config", "unit"])
+def test_service_rerun_after_a_change_reinstalls_the_running_service(tmp_path, platform, change):
+    rules = {("launchctl", "print"): (0, "state = running")}
+    ctx, runner = svc_ctx(tmp_path, answers=["y", "y"], platform=platform, rules=rules)
+    step = setup.ServiceStep()
+    installed = step._plist_file(ctx) if platform == "darwin" else step._unit_file(ctx)
+    assert step.run(ctx).ok
+    assert step.is_done(ctx)  # nothing changed: skipped
+
+    if change == "llm":
+        setup.update_config(ctx.config_path, "llm", {"backend": "api"})
+    elif change == "env":
+        _append(ctx.settings().env_file, "ANTHROPIC_API_KEY=new\n")
+    elif change == "other config":
+        other = ctx.config_path.with_name("other.toml")
+        other.write_text(ctx.config_path.read_text())
+        ctx.config_path = other
+    else:
+        installed.write_text("edited")
+    assert not step.is_done(ctx)
+    assert "reinstalled and restarted" in ctx.io.text
+
+    runner.calls.clear()
+    assert setup.run_wizard(ctx, [step]) == 0
+    if platform == "darwin":
+        assert runner.ran("launchctl", "bootout") and runner.ran("launchctl", "bootstrap")
+    else:
+        assert runner.ran("systemctl", "--user", "restart", "mailmind")
+    assert step.is_done(ctx)
+
+
+def test_service_restart_applies_changed_settings_so_init_skips(tmp_path):
+    ctx, _ = svc_ctx(tmp_path)
+    step = setup.ServiceStep()
+    assert step.run(ctx).ok
+    _append(ctx.config_path, "\n# edited\n")
+    assert not step.is_done(ctx)
+    assert step.restart(ctx).ok
+    assert step.is_done(ctx)
+
+
+def test_service_declined_reinstall_says_old_settings_stay(tmp_path):
+    ctx, runner = svc_ctx(tmp_path, answers=["y", "n"])
+    step = setup.ServiceStep()
+    assert step.run(ctx).ok
+    _append(ctx.config_path, "\n# edited\n")
+    runner.calls.clear()
+    out = step.run(ctx)
+    assert out.skipped and "keeps its old settings" in out.message
+    assert not runner.ran("systemctl", "--user", "restart")
 
 
 def test_service_linux_not_running_shows_logs_and_fix(tmp_path):

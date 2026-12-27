@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import getpass
+import hashlib
 import json
 import os
 import plistlib
@@ -812,6 +813,55 @@ class ServiceStep:
         code, out = ctx.run_cmd(["launchctl", "print", self._target(ctx)])
         return code == 0 and re.search(r"^\s*state = running\b", out, re.M) is not None
 
+    # --- what the service runs ---
+
+    def _command(self, ctx: Context, settings: Settings, mailmind: str) -> tuple[list[str], str]:
+        """The service's argv and PATH."""
+        mailmind = os.path.abspath(mailmind)
+        argv = [mailmind, "--config", str(ctx.config_path.resolve()), "run"]
+        return argv, service_path(ctx, settings, mailmind)
+
+    def _stamp_file(self, settings: Settings) -> Path:
+        return settings.data_dir / "service.stamp"
+
+    def _fingerprint(self, ctx: Context, settings: Settings) -> str:
+        """Hash of the files the service reads at start."""
+        digest = hashlib.sha256()
+        for file in (ctx.config_path, settings.env_file):
+            data = file.read_bytes() if file.is_file() else b""
+            digest.update(hashlib.sha256(data).digest())
+        return digest.hexdigest()
+
+    def _record_start(self, ctx: Context) -> None:
+        """Remember what the service was (re)started with, for is_done."""
+        try:
+            settings = ctx.settings()
+            stamp = self._stamp_file(settings)
+            _write_private(stamp, self._fingerprint(ctx, settings).encode())
+        except (ValueError, OSError):
+            pass  # without a stamp, the next init just offers to reinstall
+
+    def _is_current(self, ctx: Context) -> bool:
+        """True if the installed unit is what init would write now, and the config and env
+        file are unchanged since the service was last started by init or restart."""
+        mailmind = ctx.which("mailmind")
+        if not mailmind:
+            return False
+        try:
+            settings = ctx.settings()
+            argv, path = self._command(ctx, settings, mailmind)
+            if ctx.platform == "darwin":
+                installed = self._plist_file(ctx)
+                expected = launchd_plist(argv, path, self._log_file(ctx))
+            else:
+                installed = self._unit_file(ctx)
+                expected = systemd_unit(argv, path).encode()
+            return installed.read_bytes() == expected and self._stamp_file(
+                settings
+            ).read_text() == self._fingerprint(ctx, settings)
+        except (ValueError, OSError):
+            return False
+
     def is_done(self, ctx: Context) -> bool:
         if ctx.platform.startswith("linux"):
             done = (
@@ -822,6 +872,12 @@ class ServiceStep:
         elif ctx.platform == "darwin":
             done = self._plist_file(ctx).is_file() and self._mac_running(ctx)
         else:
+            return False
+        if done and not self._is_current(ctx):
+            ctx.say(
+                "mailmind is running, but the service definition, config or env file differs "
+                "from what it was started with; it has to be reinstalled and restarted."
+            )
             return False
         if done:
             ctx.say("mailmind is running as a background service.")
@@ -857,9 +913,7 @@ class ServiceStep:
                 "install it with `uv tool install --editable .` (see the README, Install) and make "
                 "sure ~/.local/bin is on PATH, then rerun mailmind init",
             )
-        mailmind = os.path.abspath(mailmind)
-        argv = [mailmind, "--config", str(ctx.config_path.resolve()), "run"]
-        path = service_path(ctx, settings, mailmind)
+        argv, path = self._command(ctx, settings, mailmind)
         kind = "launchd agent" if ctx.platform == "darwin" else "systemd user service"
         ctx.say(
             f"mailmind can run in the background as a {kind}: it starts now and at every login,\n"
@@ -868,6 +922,12 @@ class ServiceStep:
         )
         answer = ctx.ask("Install and start it now? [Y/n] ")
         if answer.lower() not in ("", "y", "yes"):
+            installed = self._plist_file(ctx) if ctx.platform == "darwin" else self._unit_file(ctx)
+            if installed.is_file():
+                return skipped(
+                    "service left as is; a running mailmind keeps its old settings until you "
+                    "rerun mailmind init and accept"
+                )
             return skipped(f"not installed; run `{cmd}` yourself when you want mailmind to work")
         if ctx.platform == "darwin":
             return self._install_mac(ctx, argv, path)
@@ -903,6 +963,7 @@ class ServiceStep:
                 f"see it directly), then rerun mailmind init; full logs: "
                 f"journalctl --user -u {SERVICE_NAME}",
             )
+        self._record_start(ctx)
         self._linger_hint(ctx)
         self._how_to(ctx)
         return ok(f"mailmind is running as a systemd user service ({unit}).")
@@ -953,6 +1014,7 @@ class ServiceStep:
                 f"fix the error in the log lines above (run `{' '.join(argv)}` in a terminal to "
                 "see it directly), then rerun mailmind init",
             )
+        self._record_start(ctx)
         self._how_to(ctx)
         return ok(f"mailmind is running as a launchd agent ({plist}).")
 
@@ -1003,6 +1065,7 @@ class ServiceStep:
                 "the service restarted but is not running",
                 "fix the error in the log lines above",
             )
+        self._record_start(ctx)
         self._how_to(ctx)
         return ok("mailmind restarted and is running.")
 
