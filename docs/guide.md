@@ -93,7 +93,7 @@ mailmind uses its own dedicated bot; do not reuse a token from anything else.
    the token.
 2. Run `mailmind init` (it skips finished steps). Its Telegram step asks for the token (hidden input; if
    `MAILMIND_TELEGRAM_TOKEN` is already set it is used without asking) and checks it with
-   Telegram. Then send any message to your new bot: the command prints the chat id of each
+   Telegram (if Telegram rejects the saved token, it asks for a new one). Then send any message to your new bot: the command prints the chat id of each
    incoming message (not the text). On a terminal it asks before saving (and lets you pick if
    several chats wrote); it then writes `MAILMIND_TELEGRAM_TOKEN` and
    `MAILMIND_TELEGRAM_CHAT_ID` to the env file `~/.config/mailmind/env` (mode 0600, other

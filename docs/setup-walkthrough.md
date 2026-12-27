@@ -47,7 +47,9 @@ In Telegram, open the chat with **BotFather**, send `/newbot`, give a display na
 username ending in `bot`, and copy the token from the "Done!" message. Paste it at the hidden
 prompt. Then open your new bot (the wizard prints the `t.me/...` link), press **Start** and
 send any message such as `hello`. The wizard finds your chat id, sends a test message and asks
-whether it arrived. Token and chat id are saved to the env file (mode 0600).
+whether it arrived. Token and chat id are saved to the env file (mode 0600). If Telegram
+rejects an already saved token, the wizard asks for a new one and replaces the old one only
+after the test message is confirmed.
 
 ## 3. Full transcript
 
