@@ -273,11 +273,22 @@ def update_env_file(path: Path, updates: Mapping[str, str]) -> None:
         raise
 
 
+class ConfigError(ValueError):
+    """The config file is not valid TOML or holds an unusable value."""
+
+
 def load_settings(
     path: str | os.PathLike[str] | None = None, env: Mapping[str, str] | None = None
 ) -> Settings:
     env = os.environ if env is None else env
     cfg_path = resolve_config_path(path, env)
+    try:
+        return _parse_settings(cfg_path, env)
+    except (ValueError, TypeError, AttributeError, OverflowError) as exc:
+        raise ConfigError(f"invalid config {cfg_path}: {exc}") from exc
+
+
+def _parse_settings(cfg_path: Path, env: Mapping[str, str]) -> Settings:
     data: dict = {}
     if cfg_path.is_file():
         with cfg_path.open("rb") as fh:
