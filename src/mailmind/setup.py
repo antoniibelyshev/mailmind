@@ -556,29 +556,40 @@ def _pick_chat(ctx: Context, chats: dict[int, str]) -> int | None:
 
 def find_telegram_chat(ctx: Context, settings: Settings, wait: int) -> TelegramLink | Outcome:
     """Get the bot token (env/env file, else asked hidden), check it with getMe, wait for a
-    message to the bot and return the token with the chat it came from. Saves nothing."""
+    message to the bot and return the token with the chat it came from. A saved token that
+    Telegram rejects is replaced by asking for a new one. Saves nothing."""
     token = settings.secrets.telegram_token
-    if not token:
-        try:
-            token = ctx.io.getpass("Telegram bot token (input hidden): ").strip()
-        except (EOFError, KeyboardInterrupt):
-            ctx.say("")
-            token = ""
+    saved = bool(token)
+    while True:
         if not token:
+            try:
+                token = ctx.io.getpass("Telegram bot token (input hidden): ").strip()
+            except (EOFError, KeyboardInterrupt):
+                ctx.say("")
+                token = ""
+            if not token:
+                return failed(
+                    "no bot token given",
+                    "get a token from BotFather in Telegram (/newbot, or /token for an existing "
+                    "bot), then rerun",
+                )
+        client = ctx.telegram_client(token)
+        try:
+            bot = client.get_me()
+            break
+        except TelegramError as exc:
+            if saved and not exc.network:
+                ctx.say(
+                    f"The saved bot token was not accepted ({exc}). Enter a new one (BotFather: "
+                    "/token)."
+                )
+                saved, token = False, None
+                continue
             return failed(
-                "no bot token given",
-                "get a token from BotFather in Telegram (/newbot, or /token for an existing "
-                "bot), then rerun",
+                f"the bot token was not accepted ({exc})",
+                "copy the whole token from BotFather again (digits, a colon, then letters), with "
+                "no spaces, or ask BotFather for /token; then rerun",
             )
-    client = ctx.telegram_client(token)
-    try:
-        bot = client.get_me()
-    except TelegramError as exc:
-        return failed(
-            f"the bot token was not accepted ({exc})",
-            "copy the whole token from BotFather again (digits, a colon, then letters), with "
-            "no spaces, or ask BotFather for /token; then rerun",
-        )
     username = bot.get("username") or ""
     if username:
         ctx.say(f"Bot: @{username}")

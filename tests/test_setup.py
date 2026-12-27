@@ -461,6 +461,40 @@ def test_telegram_step_bad_token(tmp_path):
     assert not ctx.settings().env_file.exists()
 
 
+def test_telegram_step_rejected_saved_token_asks_for_a_new_one(tmp_path):
+    def get_me(self):
+        if self.token == "1:old":
+            raise TelegramError("getMe rejected: Unauthorized")
+        return {"username": "mybot"}
+
+    saved = "MAILMIND_TELEGRAM_TOKEN=1:old\nMAILMIND_TELEGRAM_CHAT_ID=42\n"
+
+    # no new token given: the saved one stays
+    ctx, _ = tg_ctx(tmp_path, get_me=get_me)
+    env_file = ctx.settings().env_file
+    env_file.write_text(saved)
+    out = setup.TelegramStep().run(ctx)
+    assert not out.ok and "no bot token given" in out.message
+    assert env_file.read_text() == saved
+
+    ctx, fake = tg_ctx(tmp_path, answers=["2:new", "y"], get_me=get_me)
+    assert not setup.TelegramStep().is_done(ctx)
+    assert setup.TelegramStep().run(ctx).ok
+    assert "saved bot token was not accepted" in ctx.io.text
+    assert "2:new" in fake.tokens
+    assert env_file.read_text() == saved.replace("1:old", "2:new")
+
+
+def test_telegram_step_network_error_keeps_saved_token_without_asking(tmp_path):
+    def get_me(self):
+        raise TelegramError("getMe failed (ConnectionError)", network=True)
+
+    ctx, _ = tg_ctx(tmp_path, env=TG_ENV, get_me=get_me)
+    out = setup.TelegramStep().run(ctx)
+    assert not out.ok and "ConnectionError" in out.message
+    assert not ctx.io.prompts
+
+
 def test_telegram_step_times_out_waiting_for_message(tmp_path):
     ctx, _ = tg_ctx(tmp_path, answers=["1:tok"], updates=[])
     out = setup.TelegramStep().run(ctx)
