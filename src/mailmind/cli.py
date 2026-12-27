@@ -15,6 +15,7 @@ from datetime import datetime
 from . import __version__, assistant, db, gmail, links, notify, runner, state
 from .bot import Bot
 from .config import (
+    ConfigError,
     Settings,
     load_settings,
     parse_mcp_allow,
@@ -345,7 +346,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from mailmind.cli import main
 from mailmind.config import Settings, load_settings, resolve_config_path
 
 
@@ -129,3 +130,27 @@ def test_links_llm_candidates_toggle(tmp_path):
     cfg.write_text('[links]\nllm_candidates = "yes"\n')
     with pytest.raises(ValueError, match="llm_candidates"):
         load_settings(cfg, env={})
+
+
+@pytest.mark.parametrize(
+    ("body", "named"),
+    [
+        ('[digest]\ntime = "25:00"\n', "'25:00'"),
+        ('[sync]\ninterval_minutes = "often"\n', "'often'"),
+        ("[digest]\nmax_items = [1]\n", "list"),
+        ("[digest\n", "line 1"),
+    ],
+)
+@pytest.mark.parametrize(
+    "command",
+    [["digest"], ["run"], ["ask", "q"], ["reopen", "t"], ["unlink", "t"], ["mcp"]],
+)
+def test_cli_reports_invalid_config_in_one_line(tmp_path, capsys, command, body, named):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(body)
+    assert main(["--config", str(cfg), *command]) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.startswith(f"error: invalid config {cfg}: ")
+    assert named in err
+    assert err.count("\n") == 1
