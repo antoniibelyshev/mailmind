@@ -38,6 +38,9 @@ the first failure with how to fix it:
    is still running (else shows the last log lines) and prints how to see its logs and stop it.
    Declining is fine (shown as skipped). On Linux, a user service stops when you log out
    unless linger is on: `sudo loginctl enable-linger $USER` (init only prints this).
+   A rerun skips this step only if the running service matches the unit init would write and the
+   config and env file are unchanged since init or `mailmind restart` last started it; otherwise
+   it asks to reinstall and restart.
 
 
 It needs an interactive terminal unless every step is already done.
