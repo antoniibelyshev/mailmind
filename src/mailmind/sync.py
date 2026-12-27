@@ -20,8 +20,7 @@ CONTENT_FIELDS = (
     "attachments",
     "subject",
     "body_text",
-    "label_ids",
-)
+)  # not label_ids: reading, starring or archiving must not re-triage
 COLUMNS = (
     "id",
     "thread_id",
@@ -122,6 +121,48 @@ def _fetch_and_store(conn: sqlite3.Connection, client: GmailClient, ids) -> tupl
     return fetched, threads
 
 
+def _apply_label_changes(
+    conn: sqlite3.Connection, client: GmailClient, changes: dict[str, dict[str, bool]]
+) -> tuple[int, set[str]]:
+    """Update stored labels in place, keeping triage state. Messages not stored yet are
+    fetched; in a known thread they keep its triage/alert state too (e.g. archiving a thread
+    also relabels its messages older than the backfill window)."""
+    fetched = 0
+    threads: set[str] = set()
+    for mid, delta in sorted(changes.items()):
+        row = conn.execute("SELECT * FROM messages WHERE id = ?", (mid,)).fetchone()
+        if row is not None:
+            old = set(filter(None, (row["label_ids"] or "").split(",")))
+            new = {x for x in old | set(delta) if delta.get(x, True)}
+            label_ids = ",".join(sorted(new))
+            with conn:
+                conn.execute("UPDATE messages SET label_ids = ? WHERE id = ?", (label_ids, mid))
+                if ("SENT" in old) != ("SENT" in new):  # own mail carries no sender labels
+                    store_labels(
+                        conn, mid, row["thread_id"], row["from_addr"], row["reply_to"], label_ids
+                    )
+            continue
+        msg = client.get_message(mid)
+        if msg is None:
+            continue
+        fetched += 1
+        rec = parse_message(msg)
+        tid = rec["thread_id"]
+        with conn:
+            prior = conn.execute(
+                "SELECT triaged_at, notified_at FROM threads WHERE id = ?", (tid,)
+            ).fetchone()
+            upsert_message(conn, rec)
+            if prior is None:
+                threads.add(tid)
+            else:
+                conn.execute(
+                    "UPDATE threads SET triaged_at = ?, notified_at = ? WHERE id = ?",
+                    (*prior, tid),
+                )
+    return fetched, threads
+
+
 def _delete_messages(conn: sqlite3.Connection, ids: set[str]) -> int:
     count = 0
     for mid in ids:
@@ -161,10 +202,12 @@ def run_sync(conn: sqlite3.Connection, client: GmailClient, backfill_days: int =
     if start is None:
         return _relist(conn, client, backfill_days, "backfill")
     try:
-        changed, deleted, latest = client.list_history(start)
+        added, deleted, latest, label_changes = client.list_history(start)
     except HistoryExpired:
         return _relist(conn, client, backfill_days, "fallback")
-    fetched, threads = _fetch_and_store(conn, client, sorted(changed))
+    fetched, threads = _fetch_and_store(conn, client, sorted(added))
+    relabeled, new_threads = _apply_label_changes(conn, client, label_changes)
+    fetched, threads = fetched + relabeled, threads | new_threads
     removed = _delete_messages(conn, deleted)
     with conn:
         _set_history_id(conn, latest)

@@ -36,7 +36,7 @@ class FakeGmail:
     def __init__(self):
         self.messages = {}
         self.history_id = "10"
-        self.history = (set(), set(), "10")
+        self.history = (set(), set(), "10", {})
         self.expired = False
         self.queries = []
 
@@ -97,7 +97,7 @@ def test_backfill_then_idempotent(conn):
     ]
     assert counts == [1, 2]
     assert conn.execute("SELECT last_message_at FROM threads").fetchone()[0] == 2000
-    g.history = ({"m1", "m2"}, set(), "11")
+    g.history = ({"m1", "m2"}, set(), "11", {})
     run_sync(conn, g)
     counts2 = [
         conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("threads", "messages")
@@ -112,13 +112,13 @@ def test_incremental_uses_history_and_marks_changed(conn):
     conn.execute("UPDATE threads SET triaged_at = 5")
     conn.commit()
     # unchanged re-fetch keeps triage
-    g.history = ({"m1"}, set(), "11")
+    g.history = ({"m1"}, set(), "11", {})
     r = run_sync(conn, g)
     assert r.mode == "incremental" and r.changed_threads == 0
     assert conn.execute("SELECT triaged_at FROM threads").fetchone()[0] == 5
     # new message in the thread resets triage
     g.messages["m2"] = msg("m2", body="new", date=3000)
-    g.history = ({"m2"}, set(), "12")
+    g.history = ({"m2"}, set(), "12", {})
     r = run_sync(conn, g)
     assert r.changed_threads == 1
     assert conn.execute("SELECT triaged_at FROM threads").fetchone()[0] is None
@@ -126,16 +126,75 @@ def test_incremental_uses_history_and_marks_changed(conn):
     assert len(g.queries) == 1  # no re-list
 
 
-def test_label_change_marks_thread(conn):
+@pytest.mark.parametrize("path", ["history", "relist"])
+def test_label_change_keeps_done_snooze_and_triage(conn, path):
+    from mailmind import state, triage
+    from mailmind.config import Settings
+
+    class LLM:
+        calls = 0
+
+        def complete_json(self, **kw):
+            self.calls += 1
+            return {
+                "category": "needs-reply",
+                "priority": 4,
+                "summary": "asks",
+                "needs_reply": True,
+                "needs_action": False,
+                "action": "",
+                "state": "open",
+            }
+
+    g, llm, settings = FakeGmail(), LLM(), Settings(link_max_candidates=0)
+    g.messages = {"m1": msg("m1", labels=("INBOX", "UNREAD"))}
+    run_sync(conn, g)
+    triage.triage_pending(conn, llm, settings)
+    state.mark_done(conn, "t1")
+    conn.execute("UPDATE threads SET snoozed_until = 4000000000, alert_held = 1")
+    conn.commit()
+    query = "SELECT triaged_at, done, snoozed_until, alert_held FROM threads"
+    before = tuple(conn.execute(query).fetchone())
+
+    if path == "history":  # applied locally: no message fetch
+        g.get_message = lambda mid: pytest.fail("refetched")
+        changes = {"m1": {"UNREAD": False, "INBOX": False, "STARRED": True}}
+        g.history = (set(), set(), "11", changes)
+    else:  # expired history: the relist sees the new labels
+        g.expired = True
+        g.messages["m1"] = msg("m1", labels=("STARRED",))
+    assert run_sync(conn, g).changed_threads == 0
+    triage.triage_pending(conn, llm, settings)
+
+    assert llm.calls == 1
+    assert tuple(conn.execute(query).fetchone()) == before
+    assert conn.execute("SELECT label_ids FROM messages").fetchone()[0] == "STARRED"
+
+
+def test_label_change_of_unstored_message(conn):
+    g = FakeGmail()
+    g.messages = {"m1": msg("m1", date=2000)}
+    run_sync(conn, g)
+    conn.execute("UPDATE threads SET triaged_at = 5, notified_at = 6")
+    conn.commit()
+    g.messages["old"] = msg("old", body="older")  # e.g. predates the backfill window
+    g.messages["other"] = msg("other", tid="t2")
+    g.history = (set(), set(), "11", {"old": {"INBOX": False}, "other": {"STARRED": True}})
+    r = run_sync(conn, g)
+    assert (r.fetched, r.changed_threads) == (2, 1)
+    rows = conn.execute("SELECT id, triaged_at, notified_at FROM threads ORDER BY id")
+    assert [tuple(row) for row in rows] == [("t1", 5, 6), ("t2", None, None)]
+
+
+def test_label_change_to_sent_drops_sender_labels(conn):
     g = FakeGmail()
     g.messages = {"m1": msg("m1")}
     run_sync(conn, g)
-    conn.execute("UPDATE threads SET triaged_at = 5")
-    conn.commit()
-    g.messages["m1"] = msg("m1", labels=("INBOX", "STARRED"))
-    g.history = ({"m1"}, set(), "11")
+    count = "SELECT COUNT(*) FROM message_labels WHERE kind = 'addr'"
+    assert conn.execute(count).fetchone()[0] == 1
+    g.history = (set(), set(), "11", {"m1": {"SENT": True}})
     run_sync(conn, g)
-    assert conn.execute("SELECT triaged_at FROM threads").fetchone()[0] is None
+    assert conn.execute(count).fetchone()[0] == 0
 
 
 def test_expired_history_falls_back_to_bounded_relist(conn):
@@ -155,7 +214,7 @@ def test_deleted_messages_removed(conn):
     g = FakeGmail()
     g.messages = {"m1": msg("m1")}
     run_sync(conn, g)
-    g.history = (set(), {"m1"}, "11")
+    g.history = (set(), {"m1"}, "11", {})
     r = run_sync(conn, g)
     assert r.deleted == 1
     assert conn.execute("SELECT COUNT(*) FROM threads").fetchone()[0] == 0
@@ -215,10 +274,20 @@ def test_rest_history_404_raises_and_paginates():
                 "history": [{"messagesAdded": [{"message": {"id": "a"}}]}],
             },
         ),
-        Resp(200, {"historyId": "6", "history": [{"labelsAdded": [{"message": {"id": "b"}}]}]}),
+        Resp(
+            200,
+            {
+                "historyId": "6",
+                "history": [
+                    {"labelsAdded": [{"message": {"id": "b"}, "labelIds": ["STARRED", "X"]}]},
+                    {"labelsRemoved": [{"message": {"id": "b"}, "labelIds": ["X"]}]},
+                    {"labelsRemoved": [{"message": {"id": "a"}, "labelIds": ["UNREAD"]}]},
+                ],
+            },
+        ),
     ]
     c = RestGmailClient(Session(pages))
-    assert c.list_history("1") == ({"a", "b"}, set(), "6")
+    assert c.list_history("1") == ({"a"}, set(), "6", {"b": {"STARRED": True, "X": False}})
 
 
 def test_backfill_adds_only_new_and_keeps_state(conn):

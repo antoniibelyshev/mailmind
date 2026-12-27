@@ -25,8 +25,12 @@ class GmailClient(Protocol):
     def get_message(self, message_id: str) -> dict | None:
         """Full message resource, or None if it no longer exists."""
 
-    def list_history(self, start_history_id: str) -> tuple[set[str], set[str], str]:
-        """Return (changed_ids, deleted_ids, latest_history_id); raise HistoryExpired on 404."""
+    def list_history(
+        self, start_history_id: str
+    ) -> tuple[set[str], set[str], str, dict[str, dict[str, bool]]]:
+        """Return (added_ids, deleted_ids, latest_history_id, label_changes); raise
+        HistoryExpired on 404. `label_changes` covers messages whose labels alone changed:
+        id -> {label: whether the message has it now}."""
 
 
 class AuthError(Exception):
@@ -136,8 +140,11 @@ class RestGmailClient:
         resp.raise_for_status()
         return resp.json()
 
-    def list_history(self, start_history_id: str) -> tuple[set[str], set[str], str]:
-        changed: set[str] = set()
+    def list_history(
+        self, start_history_id: str
+    ) -> tuple[set[str], set[str], str, dict[str, dict[str, bool]]]:
+        added: set[str] = set()
+        labels: dict[str, dict[str, bool]] = {}
         deleted: set[str] = set()
         latest = start_history_id
         params = {
@@ -154,16 +161,20 @@ class RestGmailClient:
             data = resp.json()
             latest = str(data.get("historyId", latest))
             for rec in data.get("history", []):
-                for key in ("messagesAdded", "labelsAdded", "labelsRemoved"):
+                for item in rec.get("messagesAdded", []):
+                    added.add(item["message"]["id"])
+                for key, present in (("labelsAdded", True), ("labelsRemoved", False)):
                     for item in rec.get(key, []):
-                        changed.add(item["message"]["id"])
+                        delta = labels.setdefault(item["message"]["id"], {})
+                        delta.update(dict.fromkeys(item.get("labelIds", []), present))
                 for item in rec.get("messagesDeleted", []):
                     deleted.add(item["message"]["id"])
             token = data.get("nextPageToken")
             if not token:
                 break
             params_iter["pageToken"] = token
-        return changed - deleted, deleted, latest
+        label_only = {m: d for m, d in labels.items() if m not in added | deleted}
+        return added - deleted, deleted, latest, label_only
 
 
 def try_client(settings) -> RestGmailClient | None:
