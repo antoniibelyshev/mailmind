@@ -340,13 +340,14 @@ def todo_text(conn: sqlite3.Connection, now: datetime) -> str:
     return "\n".join(lines).strip() or "Nothing open. 🎉"
 
 
-def build_digest(
+def _collect_digest(
     conn: sqlite3.Connection, settings: Settings, now: datetime
-) -> tuple[str, list[str]]:
-    """Return (html, ids of held alerts included, to be marked notified once sent)."""
+) -> tuple[str, list[tuple[str, list[sqlite3.Row]]], list[str]]:
+    """What a digest shows, for both its forms: the header, (title, threads) per section and the
+    ids of held alerts included."""
     ts = int(now.timestamp())
     reply, action = _open_items(conn, "needs_reply", ts), _open_items(conn, "needs_action", ts)
-    held = _eligible(conn, settings, held=True, now=ts)
+    held = [r for r, _ in _eligible(conn, settings, held=True, now=ts)]
     clause, params = state.open_clause(ts)
     fyi = conn.execute(
         f"SELECT t.* FROM threads t WHERE t.category = 'fyi' AND t.priority >= 3 AND {clause} "
@@ -356,46 +357,30 @@ def build_digest(
     untriaged = conn.execute(
         "SELECT COUNT(*) FROM threads t WHERE t.triaged_at IS NULL"
     ).fetchone()[0]
-    lines = [
-        f"☀️ <b>Daily digest · {now.strftime('%Y-%m-%d')}</b>",
+    header = (
+        f"☀️ <b>Daily digest · {now.strftime('%Y-%m-%d')}</b>\n"
         f"{len(reply)} to reply · {len(action)} to act on · {len(fyi)} notable FYI · "
-        f"{untriaged} not triaged yet",
-        "",
-        *_section(conn, "Held during quiet hours", [r for r, _ in held]),
-        *_section(conn, "Needs reply", reply),
-        *_section(conn, "Needs action", action),
-        *_section(conn, "Notable FYI", fyi),
-        *_closed_section(conn),
-    ]
-    return "\n".join(lines).strip(), [r["id"] for r, _ in held]
-
-
-def _digest_items(
-    conn: sqlite3.Connection, settings: Settings, now: datetime
-) -> tuple[list[tuple[str, sqlite3.Row]], list[str]]:
-    """(label, thread) per digest item, deduplicated, and the ids of held alerts included."""
-    ts = int(now.timestamp())
-    held = [r for r, _ in _eligible(conn, settings, held=True, now=ts)]
-    clause, params = state.open_clause(ts)
-    fyi = conn.execute(
-        f"SELECT t.* FROM threads t WHERE t.category = 'fyi' AND t.priority >= 3 AND {clause} "
-        "AND t.triaged_at >= ? ORDER BY t.priority DESC, t.last_message_at DESC",
-        [*params, ts - 86400],
-    ).fetchall()
-    groups = [
+        f"{untriaged} not triaged yet"
+    )
+    sections = [
         ("Held during quiet hours", held),
-        ("Needs reply", _open_items(conn, "needs_reply", ts)),
-        ("Needs action", _open_items(conn, "needs_action", ts)),
+        ("Needs reply", reply),
+        ("Needs action", action),
         ("Notable FYI", fyi),
     ]
-    seen: set[str] = set()
-    items = []
-    for label, rows in groups:
-        for r in rows:
-            if r["id"] not in seen:
-                seen.add(r["id"])
-                items.append((label, r))
-    return items, [r["id"] for r in held]
+    return header, sections, [r["id"] for r in held]
+
+
+def build_digest(
+    conn: sqlite3.Connection, settings: Settings, now: datetime
+) -> tuple[str, list[str]]:
+    """Return (html, ids of held alerts included, to be marked notified once sent)."""
+    header, sections, held_ids = _collect_digest(conn, settings, now)
+    lines = [header, ""]
+    for title, rows in sections:
+        lines += _section(conn, title, rows)
+    lines += _closed_section(conn)
+    return "\n".join(lines).strip(), held_ids
 
 
 def _set_state(conn: sqlite3.Connection, key: str, value: str) -> None:
@@ -433,8 +418,11 @@ def send_digest(
     sends only what is still missing.
     """
     ts = int(now.timestamp())
-    header = build_digest(conn, settings, now)[0].split("\n\n", 1)[0]
-    items, held_ids = _digest_items(conn, settings, now)
+    header, sections, held_ids = _collect_digest(conn, settings, now)
+    unique: dict[str, tuple[str, sqlite3.Row]] = {}  # a thread is sent once, in its first section
+    for label, rows in sections:
+        for r in rows:
+            unique.setdefault(r["id"], (label, r))
     day = now.date().isoformat()
     # an on-demand digest starts fresh and saves nothing
     progress = _digest_progress(conn, day if scheduled else "")
@@ -456,7 +444,7 @@ def send_digest(
         save()
     limit = max(0, settings.digest_max_items - len(progress["sent"]))
     done = set(progress["sent"])
-    items = [(label, r) for label, r in items if r["id"] not in done]
+    items = [(label, r) for label, r in unique.values() if r["id"] not in done]
     for label, r in items[:limit]:
         send_item(f"<i>{label}</i>\n{_item(r, state.latest_sender(conn, r['id']))}", [r])
     rest = [r for _, r in items[limit:]]

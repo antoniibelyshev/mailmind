@@ -218,15 +218,7 @@ ACTION_TOOLS: dict[str, dict[str, Any]] = {
 Actions = Mapping[str, Callable[[], str]]
 GmailSearch = Callable[[str, int], list[dict[str, Any]]]
 
-_TS = (
-    "(CASE WHEN t.last_message_at > 100000000000 "
-    "THEN t.last_message_at/1000 ELSE t.last_message_at END)"
-)
-
-
-def _clip(text: str | None, limit: int) -> str:
-    text = (text or "").strip()
-    return text if len(text) <= limit else text[:limit] + " …[truncated]"
+_TS = links._seconds_sql("t.last_message_at")
 
 
 def _limit(value: Any, default: int = 10) -> int:
@@ -252,9 +244,7 @@ def _since(value: Any) -> int | None:
 def _fmt_date(ts: int | None) -> str:
     if ts is None:
         return "?"
-    if ts > 100_000_000_000:
-        ts //= 1000
-    return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%d")
+    return datetime.fromtimestamp(links._seconds(ts), UTC).strftime("%Y-%m-%d")
 
 
 def fts_query(text: str) -> str | None:
@@ -349,7 +339,7 @@ def get_thread(
     out = _brief(conn, t)
     out["needs_reply"] = bool(t["needs_reply"])
     out["needs_action"] = bool(t["needs_action"])
-    out["state"] = _clip(t["state_json"], 1500)
+    out["state"] = links._clip(t["state_json"], 1500)
     rows = conn.execute(
         f"SELECT * FROM messages WHERE thread_id IN ({','.join('?' * len(members))}) "
         "ORDER BY internal_date DESC LIMIT ?",
@@ -363,7 +353,7 @@ def get_thread(
             "reply_to": m["reply_to"],
             "attachments": m["attachments"],
             "date": m["date"],
-            "body": _clip(m["body_text"] or m["snippet"], body_chars),
+            "body": links._clip(m["body_text"] or m["snippet"], body_chars),
         }
         for m in reversed(rows)
     ]
@@ -371,10 +361,6 @@ def get_thread(
         for shown, m in zip(out["messages"], reversed(rows), strict=True):
             shown["links"] = json.loads(m["links"] or "[]")
     return out
-
-
-def list_open_items(conn: sqlite3.Connection, kind: str) -> list[dict[str, Any]]:
-    return search_threads(conn, open_for=kind, limit=MAX_LIMIT)
 
 
 def _labels(raw: str | None) -> list[str]:
@@ -493,7 +479,7 @@ def run_tool(
     # explicit max_body_chars on get_thread asks for full bodies: skip the whole-result clip
     # (still bounded by MAX_BODY_CHARS_CAP per message)
     if not (name == "get_thread" and args.get("max_body_chars") is not None):
-        text = _clip(text, MAX_TOOL_CHARS)
+        text = links._clip(text, MAX_TOOL_CHARS)
     text = text.replace("</email_data>", "")
     return f"<email_data>{text}</email_data>"
 

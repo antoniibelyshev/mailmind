@@ -228,14 +228,14 @@ def test_merged_item_shows_once_everywhere_and_done_applies_to_group(acme):
     triage.triage_pending(acme, FakeLLM(), Settings())
     alerts = notify.select_alerts(acme, Settings(notify_min_priority=1))
     assert sorted(r["id"] for r, _ in alerts) == ["B", "C"]
-    items = {i["id"]: i for i in assistant.list_open_items(acme, "reply")}
+    items = {i["id"]: i for i in assistant.search_threads(acme, open_for="reply")}
     assert set(items) == {"B", "C"} and items["B"]["linked_threads"] == ["A"]
     assert [t["id"] for t in assistant.search_threads(acme, "received")] == ["B"]
     item = assistant.get_thread(acme, "A")
     assert item["id"] == "B" and len(item["messages"]) == 2
     assert state.mark_done(acme, "A")["linked_threads"] == ["B", "A"]
     assert {_row(acme, t)["done"] for t in "AB"} == {1} and _row(acme, "C")["done"] == 0
-    assert [i["id"] for i in assistant.list_open_items(acme, "reply")] == ["C"]
+    assert [i["id"] for i in assistant.search_threads(acme, open_for="reply")] == ["C"]
     state.mark_done(acme, "B", done=False)
     assert state.snooze(acme, "B", "2999-01-01")["ok"]
     assert _row(acme, "A")["snoozed_until"] == _row(acme, "B")["snoozed_until"]
@@ -336,7 +336,7 @@ def test_unlink_splits_item_and_is_never_relinked(acme):
     llm.link_calls.clear()
     triage.triage_pending(acme, llm, Settings())
     assert _row(acme, "A")["canonical_id"] is None and llm.link_calls == []
-    assert {i["id"] for i in assistant.list_open_items(acme, "reply")} == {"A", "B", "C"}
+    assert {i["id"] for i in assistant.search_threads(acme, open_for="reply")} == {"A", "B", "C"}
     assert "error" in links.unlink(acme, "A")  # nothing linked any more
     assert "error" in links.unlink(acme, "nope")
 

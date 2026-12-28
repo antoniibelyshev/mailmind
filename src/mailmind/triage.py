@@ -27,6 +27,7 @@ TOOL_NAME = "record_triage"
 OPEN_ITEMS_DAYS = 30  # [links] llm_candidates: open requests this recent are listed
 MAX_OPEN_ITEMS = 40
 MAX_OPEN_ITEM_CHARS = 200  # per summary / sender
+DELIMITER_TAGS = "thread_data|open_items"  # tags email text must not open or close
 
 SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -153,7 +154,7 @@ def open_items(
     rows.sort(key=lambda r: (-links._seconds(r[3]), r[0]))
 
     def one_line(text: str | None) -> str:
-        return _clip(" ".join((text or "").split()), MAX_OPEN_ITEM_CHARS)
+        return links._clip(" ".join((text or "").split()), MAX_OPEN_ITEM_CHARS)
 
     return [
         OpenItem(r[0], one_line(r[2] or r[1]) or "(no subject)", one_line(r[4]) or "(unknown)")
@@ -167,7 +168,8 @@ def build_open_items_block(items: Sequence[OpenItem]) -> str:
     lines = ["<open_items>"]
     for it in items:
         fields = (it.id, it.summary, it.sender)
-        lines.append(" | ".join(_neutralize(" ".join(f.split())).replace("|", "/") for f in fields))
+        safe = (links._neutralize(" ".join(f.split()), DELIMITER_TAGS) for f in fields)
+        lines.append(" | ".join(f.replace("|", "/") for f in safe))
     lines.append("</open_items>")
     return "\n".join(lines)
 
@@ -180,27 +182,17 @@ def validate_settles(raw: Any, items: Sequence[OpenItem]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(x for x in raw if isinstance(x, str) and x in known))
 
 
-def _clip(text: str | None, limit: int) -> str:
-    text = (text or "").strip()
-    return text if len(text) <= limit else text[:limit] + " …[truncated]"
-
-
 def _recipients(value: str | None) -> str:
     """Clip a recipient list to the first MAX_RECIPIENTS addresses plus "+N more"."""
     addrs = [f"{n} <{a}>" if n else a for n, a in getaddresses([value or ""]) if a or n]
     shown = ", ".join(addrs[:MAX_RECIPIENTS])
     if len(addrs) > MAX_RECIPIENTS:
         shown += f" +{len(addrs) - MAX_RECIPIENTS} more"
-    return _clip(shown, MAX_FIELD_CHARS)
+    return links._clip(shown, MAX_FIELD_CHARS)
 
 
 def _addr_set(value: str | None) -> set[str]:
     return {a.lower() for _, a in getaddresses([value or ""]) if a}
-
-
-def _neutralize(text: str) -> str:
-    """Stop email text from closing/opening our delimiter tags."""
-    return re.sub(r"<(/?)\s*(thread_data|open_items)", r"<\1_\2", text, flags=re.I)
 
 
 def build_user_prompt(
@@ -218,27 +210,27 @@ def build_user_prompt(
     shown = messages[-MAX_MESSAGES:]
     parts = [
         "<thread_data>",
-        f"Subject: {_clip(thread['subject'], MAX_FIELD_CHARS)}",
+        f"Subject: {links._clip(thread['subject'], MAX_FIELD_CHARS)}",
         f"Total messages: {len(messages)} (showing latest {len(shown)})",
-        f"Previous state: {_clip(thread['state_json'], MAX_STATE_CHARS) or '(none)'}",
+        f"Previous state: {links._clip(thread['state_json'], MAX_STATE_CHARS) or '(none)'}",
     ]
     if linked_subjects:
-        subjects = "; ".join(_clip(s, MAX_FIELD_CHARS) for s in linked_subjects)
+        subjects = "; ".join(links._clip(s, MAX_FIELD_CHARS) for s in linked_subjects)
         parts.append(f"Linked earlier threads (same matter, separate email threads): {subjects}")
     for m in shown:
         body = m["body_text"] or m["snippet"]
-        lines = ["--- message", f"From: {_clip(m['from_addr'], MAX_FIELD_CHARS)}"]
+        lines = ["--- message", f"From: {links._clip(m['from_addr'], MAX_FIELD_CHARS)}"]
         if to := _recipients(m["to_addrs"]):
             lines.append(f"To: {to}")
         if cc := _recipients(m["cc_addrs"]):
             lines.append(f"CC: {cc}")
-        reply_to = _clip(m["reply_to"], MAX_FIELD_CHARS)
+        reply_to = links._clip(m["reply_to"], MAX_FIELD_CHARS)
         if reply_to and _addr_set(reply_to) != _addr_set(m["from_addr"]):
             lines.append(f"Reply-To: {reply_to}")
-        if attachments := _clip(m["attachments"], MAX_FIELD_CHARS):
+        if attachments := links._clip(m["attachments"], MAX_FIELD_CHARS):
             lines.append(f"Attachments: {attachments}")
-        lines.append(f"Date: {_clip(m['date'], MAX_FIELD_CHARS)}")
-        lines.append(f"Body: {_clip(body, MAX_BODY_CHARS)}")
+        lines.append(f"Date: {links._clip(m['date'], MAX_FIELD_CHARS)}")
+        lines.append(f"Body: {links._clip(body, MAX_BODY_CHARS)}")
         parts.append("\n".join(lines))
     parts.append("</thread_data>")
     prompt = _neutralize_inner("\n".join(parts))
@@ -250,7 +242,7 @@ def build_user_prompt(
 def _neutralize_inner(prompt: str) -> str:
     lines = prompt.split("\n")
     # keep our own first/last delimiter lines intact, neutralize everything between
-    inner = [_neutralize(line) for line in lines[1:-1]]
+    inner = [links._neutralize(line, DELIMITER_TAGS) for line in lines[1:-1]]
     return "\n".join([lines[0], *inner, lines[-1]])
 
 
@@ -275,11 +267,11 @@ def validate(raw: Any, items: Sequence[OpenItem] = ()) -> TriageResult:
     return TriageResult(
         category=category,
         priority=priority,
-        summary=_clip(raw["summary"].replace("\n", " "), MAX_FIELD_CHARS),
+        summary=links._clip(raw["summary"].replace("\n", " "), MAX_FIELD_CHARS),
         needs_reply=raw["needs_reply"],
         needs_action=raw["needs_action"],
-        action=_clip(action, MAX_FIELD_CHARS) if action and action.strip() else None,
-        state=_clip(raw["state"], MAX_STATE_CHARS),
+        action=links._clip(action, MAX_FIELD_CHARS) if action and action.strip() else None,
+        state=links._clip(raw["state"], MAX_STATE_CHARS),
         settles=validate_settles(raw.get("settles"), items) if items else (),
     )
 
@@ -491,8 +483,8 @@ def _retry_links(conn: sqlite3.Connection, llm: LLM, settings: Settings, limit: 
     rows = conn.execute(
         "SELECT id FROM threads WHERE triaged_at IS NOT NULL AND links_checked_at IS NULL "
         "AND (category IS NULL OR category != 'noise') "
-        "AND (CASE WHEN last_message_at > 100000000000 THEN last_message_at / 1000 "
-        "ELSE last_message_at END) >= ? ORDER BY last_message_at DESC LIMIT ?",
+        f"AND {links._seconds_sql('last_message_at')} >= ? "
+        "ORDER BY last_message_at DESC LIMIT ?",
         (cutoff, limit),
     ).fetchall()
     for row in rows:

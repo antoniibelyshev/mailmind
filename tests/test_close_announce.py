@@ -186,7 +186,7 @@ def test_confirmation_mail_sends_no_alert_and_closed_item_none(conn, sender):
     assert notify.send_alerts(conn, Settings(), sender, CHAT, NOW) == 1
 
 
-def test_tick_announces_and_does_not_repeat(conn, sender):
+def test_cycle_announces_and_does_not_repeat(conn, sender):
     add_close(conn, "req")
     p = runner.Pipeline(
         Settings(),
@@ -197,11 +197,11 @@ def test_tick_announces_and_does_not_repeat(conn, sender):
         "9",
         clock=lambda: NOW,
     )
-    res = p.tick()
+    res = p.cycle()
     assert "Auto-closes announced: 1" in res.summary()
     closed = [t for _, t in sender.sent if "Closed" in t and "Pay invoice" in t]
     assert len(closed) >= 1
     n = len(sender.sent)
-    p.tick()
+    p.cycle()
     assert not [t for _, t in sender.sent[n:] if "Pay invoice" in t]
     assert json.loads(conn.execute("SELECT context_json FROM chat_threads").fetchone()[0])

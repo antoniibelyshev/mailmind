@@ -14,11 +14,11 @@ def _counts(run):
 
 def test_done_and_reopen_hide_from_open_items(conn):
     add_thread(conn, "t1")
-    assert [r["id"] for r in assistant.list_open_items(conn, "reply")] == ["t1"]
+    assert [r["id"] for r in assistant.search_threads(conn, open_for="reply")] == ["t1"]
     assert state.mark_done(conn, "t1")["ok"]
-    assert assistant.list_open_items(conn, "reply") == []
+    assert assistant.search_threads(conn, open_for="reply") == []
     state.mark_done(conn, "t1", done=False)
-    assert len(assistant.list_open_items(conn, "reply")) == 1
+    assert len(assistant.search_threads(conn, open_for="reply")) == 1
     assert "error" in state.mark_done(conn, "missing")
 
 
@@ -29,9 +29,9 @@ def test_snooze(conn):
         state.snooze(conn, "t1", "friday")
     until = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 3 * 86400))
     assert state.snooze(conn, "t1", until)["ok"]
-    assert assistant.list_open_items(conn, "reply") == []
+    assert assistant.search_threads(conn, open_for="reply") == []
     conn.execute("UPDATE threads SET snoozed_until = ?", (int(time.time()) - 1,))
-    assert len(assistant.list_open_items(conn, "reply")) == 1  # snooze expired
+    assert len(assistant.search_threads(conn, open_for="reply")) == 1  # snooze expired
 
 
 def test_sender_rules_normalize_and_clear(conn):

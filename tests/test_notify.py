@@ -186,6 +186,30 @@ def test_digest_items_are_threads_and_extras_are_summarised(conn, sender):
     assert "Item 0" in notify.build_digest(conn, Settings(), NOW)[0]
 
 
+def test_text_and_telegram_digests_show_the_same_threads(conn, sender):
+    settings = Settings()
+    add_thread(conn, "h", subject="Held one", priority=5, alert_held=1)
+    add_thread(conn, "r", subject="Reply one", category="needs-reply", priority=3)
+    add_thread(conn, "a", subject="Action one", category="needs-action", priority=3)
+    add_thread(conn, "f", subject="Fyi one", category="fyi", priority=3)
+    text, held_ids = notify.build_digest(conn, settings, NOW)
+    notify.send_digest(conn, settings, sender, "9", NOW)
+    header, *items = [t for _, t in sender.sent]
+    assert text.startswith(header + "\n\n") and held_ids == ["h"]
+    # a held thread is listed in each of its sections as text, but sent only once
+    assert [t.split("\n")[0] for t in items] == [
+        "<i>Held during quiet hours</i>",
+        "<i>Needs reply</i>",
+        "<i>Needs action</i>",
+        "<i>Notable FYI</i>",
+    ]
+    subjects = ["Held one", "Reply one", "Action one", "Fyi one"]
+    for subject, item in zip(subjects, items, strict=True):
+        assert subject in item and subject in text
+    row = conn.execute("SELECT notified_at FROM threads WHERE id = 'h'").fetchone()
+    assert row["notified_at"] == int(NOW.timestamp())
+
+
 class FlakySender(FakeSender):
     """Rejects every send once `room` messages got through."""
 

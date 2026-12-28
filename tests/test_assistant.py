@@ -107,8 +107,8 @@ def test_get_thread_and_open_items_and_stats(conn):
     t = assistant.get_thread(conn, "t2")
     assert t["subject"] == "Invoice due" and t["messages"][0]["body"] == "pay invoice 42"
     assert "error" in assistant.get_thread(conn, "nope")
-    assert [r["id"] for r in assistant.list_open_items(conn, "reply")] == ["t1"]
-    assert [r["id"] for r in assistant.list_open_items(conn, "action")] == ["t2"]
+    assert [r["id"] for r in assistant.search_threads(conn, open_for="reply")] == ["t1"]
+    assert [r["id"] for r in assistant.search_threads(conn, open_for="action")] == ["t2"]
     assert assistant.stats(conn, "domain")["top"][0] == ("acme.com", 2)
     assert dict(assistant.stats(conn, "label")["top"])["INBOX"] == 2
     assert dict(assistant.stats(conn, "category")["top"])["noise"] == 1
@@ -342,5 +342,5 @@ def test_get_thread_returns_cc_reply_to_and_attachments(conn):
 def test_search_threads_open_for_replaces_list_open_items(conn):
     assert "list_open_items" not in {t["name"] for t in assistant.TOOLS}
     out = assistant.execute_tool(conn, "search_threads", {"open_for": "reply"})
-    assert [r["id"] for r in out] == [r["id"] for r in assistant.list_open_items(conn, "reply")]
+    assert [r["id"] for r in out] == ["t1"]
     assert "error" in assistant.execute_tool(conn, "search_threads", {"open_for": "x"})

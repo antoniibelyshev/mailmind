@@ -167,20 +167,6 @@ class Pipeline:
             log.exception("digest failed")
             return False
 
-    def tick(self) -> CycleResult:
-        """One-shot cron run: cycle, then the digest if it is due."""
-        result = self.cycle()
-        try:
-            if self.sender is not None and self.chat_id is not None:
-                if notify.send_digest_if_due(
-                    self.conn, self.settings, self.sender, self.chat_id, self.clock()
-                ):
-                    result.parts.append("Digest sent.")
-        except Exception as exc:
-            log.exception("digest failed")
-            result.errors.append(f"digest failed: {type(exc).__name__}: {str(exc)[:200]}")
-        return result
-
 
 def sync_mailbox(settings: Settings) -> SyncResult:
     """Sync one extra mailbox (settings from `Settings.for_mailbox`) into its own database."""
