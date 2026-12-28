@@ -16,6 +16,9 @@ from .triage import is_vip
 
 DIGEST_SECTION_LIMIT = 10
 DIGEST_KEY = "last_digest_date"
+DIGEST_PROGRESS_KEY = "digest_progress"  # what today's scheduled digest has sent so far
+DIGEST_RETRY_SECONDS = 60  # doubles with each failed attempt
+DIGEST_MAX_RETRY_SECONDS = 3600
 
 # Quick actions under each single-thread message: code -> (button label, handler).
 # Add a handler and a row in ACTIONS to offer another button.
@@ -395,6 +398,26 @@ def _digest_items(
     return items, [r["id"] for r in held]
 
 
+def _set_state(conn: sqlite3.Connection, key: str, value: str) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO sync_state (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+
+def _digest_progress(conn: sqlite3.Connection, day: str) -> dict:
+    """The saved progress of the scheduled digest of `day`, or a fresh one."""
+    row = conn.execute(
+        "SELECT value FROM sync_state WHERE key = ?", (DIGEST_PROGRESS_KEY,)
+    ).fetchone()
+    saved = json.loads(row["value"]) if row else {}
+    if saved.get("date") == day:
+        return saved
+    return {"date": day, "header": False, "sent": [], "failures": 0, "retry_at": 0}
+
+
 def send_digest(
     conn: sqlite3.Connection,
     settings: Settings,
@@ -406,39 +429,66 @@ def send_digest(
     """Send the digest as a header plus one chat thread per item; held alerts count as notified.
 
     Items beyond [digest] max_items go into one final "N more" message (one chat thread).
-    `scheduled` records the day.
+    `scheduled` records the day, and saves each sent message so that a retry after a failure
+    sends only what is still missing.
     """
     ts = int(now.timestamp())
     header = build_digest(conn, settings, now)[0].split("\n\n", 1)[0]
     items, held_ids = _digest_items(conn, settings, now)
-    client.send_message(chat_id, header)
-    limit = settings.digest_max_items
+    day = now.date().isoformat()
+    # an on-demand digest starts fresh and saves nothing
+    progress = _digest_progress(conn, day if scheduled else "")
+
+    def save() -> None:
+        if scheduled:
+            _set_state(conn, DIGEST_PROGRESS_KEY, json.dumps(progress))
+
+    def send_item(text: str, rows: list[sqlite3.Row]) -> None:
+        _send_thread(conn, client, chat_id, text, "digest-item", rows, ts)
+        ids = [r["id"] for r in rows]
+        _mark_notified(conn, [i for i in ids if i in held_ids], ts)
+        progress["sent"] += ids
+        save()
+
+    if not progress["header"]:
+        client.send_message(chat_id, header)
+        progress["header"] = True
+        save()
+    limit = max(0, settings.digest_max_items - len(progress["sent"]))
+    done = set(progress["sent"])
+    items = [(label, r) for label, r in items if r["id"] not in done]
     for label, r in items[:limit]:
-        text = f"<i>{label}</i>\n{_item(r, state.latest_sender(conn, r['id']))}"
-        _send_thread(conn, client, chat_id, text, "digest-item", [r], ts)
+        send_item(f"<i>{label}</i>\n{_item(r, state.latest_sender(conn, r['id']))}", [r])
     rest = [r for _, r in items[limit:]]
     if rest:
         lines = [f"<b>{len(rest)} more</b>"]
         lines += [f"• {escape(r['subject'] or '(no subject)')}" for r in rest]
-        _send_thread(conn, client, chat_id, "\n".join(lines), "digest-item", rest, ts)
-    _mark_notified(conn, held_ids, ts)
+        send_item("\n".join(lines), rest)
     closes = pending_closes(conn)
     if closes:
         _send_closes(conn, client, chat_id, closes, "Closed automatically", ts)
     if scheduled:
-        with conn:
-            conn.execute(
-                "INSERT INTO sync_state (key, value) VALUES (?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (DIGEST_KEY, now.date().isoformat()),
-            )
+        _set_state(conn, DIGEST_KEY, day)
 
 
 def send_digest_if_due(
     conn: sqlite3.Connection, settings: Settings, client: Sender, chat_id: str, now: datetime
 ) -> bool:
+    """Send the daily digest if it is due. A failed send raises; later calls wait (backing off)
+    and then send only the messages that did not get through."""
     row = conn.execute("SELECT value FROM sync_state WHERE key = ?", (DIGEST_KEY,)).fetchone()
     if not digest_due(settings.digest_time, now, row["value"] if row else None):
         return False
-    send_digest(conn, settings, client, chat_id, now, scheduled=True)
+    day = now.date().isoformat()
+    if now.timestamp() < _digest_progress(conn, day)["retry_at"]:
+        return False
+    try:
+        send_digest(conn, settings, client, chat_id, now, scheduled=True)
+    except Exception:
+        progress = _digest_progress(conn, day)  # includes what did get through
+        delay = min(DIGEST_RETRY_SECONDS * 2 ** progress["failures"], DIGEST_MAX_RETRY_SECONDS)
+        progress["failures"] += 1
+        progress["retry_at"] = now.timestamp() + delay
+        _set_state(conn, DIGEST_PROGRESS_KEY, json.dumps(progress))
+        raise
     return True
