@@ -148,6 +148,8 @@ message). The digest is a short header followed by one message per item (items b
 messages and the assistant knows which mail thread you mean, so "mark it done", "snooze it
 until Friday" or "what did they ask?" need no further naming; other threads' history is not
 mixed in. `mailmind digest` still prints the whole digest as one text.
+If sending the daily digest fails partway, mailmind retries it the same day with growing pauses
+(1 minute, doubling up to 1 hour) and sends only the messages that did not get through.
 
 Auto-close: when a later mail settles an earlier request (for example a payment receipt for
 an invoice request), mailmind closes the request on its own and says so right after the cycle,

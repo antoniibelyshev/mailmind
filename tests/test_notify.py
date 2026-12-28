@@ -3,9 +3,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from conftest import NOW, add_thread
+from conftest import NOW, FakeSender, add_thread
 from mailmind import assistant, notify, state
 from mailmind.config import Settings, load_settings
+from mailmind.telegram import TelegramError
 
 
 def at(hh, mm=0, day=15):
@@ -183,6 +184,55 @@ def test_digest_items_are_threads_and_extras_are_summarised(conn, sender):
     assert last["mail_thread_id"].startswith("r")  # a single leftover keeps a single id
     # the CLI text is still one message
     assert "Item 0" in notify.build_digest(conn, Settings(), NOW)[0]
+
+
+class FlakySender(FakeSender):
+    """Rejects every send once `room` messages got through."""
+
+    def __init__(self, room):
+        super().__init__()
+        self.room = room
+        self.attempts = 0
+
+    def send_message(self, chat_id, html_text, **kwargs):
+        self.attempts += 1
+        if len(self.sent) >= self.room:
+            raise TelegramError("sendMessage rejected: Too Many Requests")
+        return super().send_message(chat_id, html_text, **kwargs)
+
+
+def test_digest_resumes_after_a_partial_send_failure_and_backs_off(conn):
+    for i in range(6):
+        add_thread(conn, f"r{i}", subject=f"Item {i}", priority=5, alert_held=1)
+    settings = Settings(digest_max_items=5)
+    sender = FlakySender(room=4)  # header + 3 items, then 429 on the 5th message
+
+    def tick(seconds):
+        now = NOW + timedelta(seconds=seconds)
+        return notify.send_digest_if_due(conn, settings, sender, "9", now)
+
+    def unnotified():
+        sql = "SELECT COUNT(*) FROM threads WHERE notified_at IS NULL"
+        return conn.execute(sql).fetchone()[0]
+
+    with pytest.raises(TelegramError):
+        tick(0)
+    assert unnotified() == 3  # held alerts count as notified as soon as they are sent
+    assert not tick(25) and sender.attempts == 5  # backing off: nothing is tried
+    with pytest.raises(TelegramError):
+        tick(60)
+    assert not tick(150) and sender.attempts == 6  # the second wait is twice as long
+    sender.room = 100
+    assert tick(180)
+    texts = [t for _, t in sender.sent]
+    assert len(texts) == 7  # header, 5 items, "1 more"
+    assert sum("Daily digest" in t for t in texts) == 1
+    for i in range(6):
+        assert sum(f"Item {i}" in t for t in texts) == 1
+    assert "1 more" in texts[-1] and unnotified() == 0
+    assert not tick(3600)
+    # the next day starts from the beginning again
+    assert tick(86400) and len(sender.sent) == 14
 
 
 def test_on_demand_digest_does_not_consume_the_daily_one(conn, sender):
