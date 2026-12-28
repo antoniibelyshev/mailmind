@@ -122,11 +122,16 @@ def _fetch_and_store(conn: sqlite3.Connection, client: GmailClient, ids) -> tupl
 
 
 def _apply_label_changes(
-    conn: sqlite3.Connection, client: GmailClient, changes: dict[str, dict[str, bool]]
+    conn: sqlite3.Connection,
+    client: GmailClient,
+    changes: dict[str, dict[str, bool]],
+    backfill_days: int,
 ) -> tuple[int, set[str]]:
     """Update stored labels in place, keeping triage state. Messages not stored yet are
     fetched; in a known thread they keep its triage/alert state too (e.g. archiving a thread
-    also relabels its messages older than the backfill window)."""
+    also relabels its messages older than the backfill window). In an unknown thread, trashed
+    mail and mail older than the backfill window is not stored."""
+    cutoff = time.time() - backfill_days * 86400
     fetched = 0
     threads: set[str] = set()
     for mid, delta in sorted(changes.items()):
@@ -152,6 +157,10 @@ def _apply_label_changes(
             prior = conn.execute(
                 "SELECT triaged_at, notified_at FROM threads WHERE id = ?", (tid,)
             ).fetchone()
+            if prior is None and (
+                "TRASH" in rec["label_ids"].split(",") or _seconds(rec["internal_date"]) < cutoff
+            ):
+                continue
             upsert_message(conn, rec)
             if prior is None:
                 threads.add(tid)
@@ -213,7 +222,7 @@ def run_sync(conn: sqlite3.Connection, client: GmailClient, backfill_days: int =
     except HistoryExpired:
         return _relist(conn, client, backfill_days, "fallback")
     fetched, threads = _fetch_and_store(conn, client, sorted(added))
-    relabeled, new_threads = _apply_label_changes(conn, client, label_changes)
+    relabeled, new_threads = _apply_label_changes(conn, client, label_changes, backfill_days)
     fetched, threads = fetched + relabeled, threads | new_threads
     removed = _delete_messages(conn, deleted)
     with conn:
