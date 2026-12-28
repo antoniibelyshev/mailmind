@@ -27,6 +27,9 @@ def add_close(conn, tid, subject="Pay invoice", reason="receipt for INV-1", by="
         sender="Bob <bob@x.com>",
         done=1,
         auto_closed_by=by,
+        auto_closed_by_last=conn.execute(
+            "SELECT last_message_at FROM threads WHERE id = ?", (by,)
+        ).fetchone()[0],
         auto_closed_at=TS - 10,
         auto_close_reason=reason,
     )

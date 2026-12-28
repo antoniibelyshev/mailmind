@@ -146,6 +146,18 @@ MIGRATIONS: list[str] = [
     ALTER TABLE threads ADD COLUMN auto_close_notified_at INTEGER;
     """,
     "ALTER TABLE messages ADD COLUMN links TEXT;",  # JSON [{"text", "url"}] of the HTML parts
+    # The settling mail of an auto-close: the settling thread's last_message_at at close time.
+    # Alerts stay off for that thread only until something newer arrives. Existing closes get
+    # the newest of its mails dated before the close.
+    """
+    ALTER TABLE threads ADD COLUMN auto_closed_by_last INTEGER;
+    UPDATE threads SET auto_closed_by_last = (
+        SELECT MAX(m.internal_date) FROM messages m
+        WHERE m.thread_id = threads.auto_closed_by
+        AND (CASE WHEN m.internal_date > 100000000000 THEN m.internal_date / 1000
+             ELSE m.internal_date END) <= threads.auto_closed_at
+    ) WHERE auto_closed_by IS NOT NULL;
+    """,
 ]
 
 

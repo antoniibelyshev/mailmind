@@ -95,6 +95,8 @@ re-linked, same as today), re-triage the earlier thread.
   table rebuild; plus `resolves` stored implicitly by the verdict.
 - `threads`: `auto_closed_by TEXT` (later thread id), `auto_closed_at INTEGER`,
   `auto_close_reason TEXT`; cleared on undo.
+- `threads.auto_closed_by_last INTEGER` (added later): the later thread's `last_message_at` at close
+  time. Alerts for that thread are off only until newer mail arrives in it.
 - New `message_labels.kind` values (`ref`, `datetime`, `person`, `org`, `subj`): no schema change,
   backfilled like sender labels.
 - `notified_at`-style marker so each close is announced once.
