@@ -123,8 +123,6 @@ def _eligible(
     rows = conn.execute(
         "SELECT t.* FROM threads t WHERE t.triaged_at IS NOT NULL AND t.notified_at IS NULL "
         "AND t.id NOT IN (SELECT auto_closed_by FROM threads WHERE auto_closed_by IS NOT NULL) "
-        "AND t.id NOT IN (SELECT c.canonical_id FROM threads c JOIN threads x "
-        "ON x.auto_closed_by = c.id WHERE c.canonical_id IS NOT NULL) "
         f"AND t.alert_held = ? AND {clause} ORDER BY t.priority DESC, t.last_message_at DESC",
         [int(held), *params],
     ).fetchall()

@@ -183,6 +183,13 @@ def _delete_messages(conn: sqlite3.Connection, ids: set[str]) -> int:
                 "AND NOT EXISTS (SELECT 1 FROM threads WHERE id = ?)",
                 (row["thread_id"], row["thread_id"]),
             )
+            # an auto-close whose settling thread vanished no longer stands
+            conn.execute(
+                "UPDATE threads SET auto_closed_by = NULL, auto_closed_at = NULL, "
+                "auto_close_reason = NULL, auto_close_notified_at = NULL WHERE auto_closed_by = ? "
+                "AND NOT EXISTS (SELECT 1 FROM threads WHERE id = ?)",
+                (row["thread_id"], row["thread_id"]),
+            )
             count += 1
     return count
 
