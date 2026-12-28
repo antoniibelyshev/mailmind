@@ -3,13 +3,14 @@
 import sqlite3
 import time
 from dataclasses import replace
+from datetime import datetime
 
 import pytest
 
-from mailmind import assistant, db, links, state, triage
+from mailmind import assistant, db, links, notify, state, triage
 from mailmind.cli import main
 from mailmind.config import Settings, load_settings
-from mailmind.sync import upsert_message
+from mailmind.sync import _delete_messages, upsert_message
 
 DAY_MS = 86_400_000
 NOW_MS = int(time.time() * 1000)
@@ -440,3 +441,47 @@ def test_auto_close_config(tmp_path):
         cfg.write_text(f"[links]\n{bad}\n")
         with pytest.raises(ValueError, match=bad.split(" ")[0]):
             load_settings(cfg, env={})
+
+
+# --- after a close ----------------------------------------------------------------------------
+
+
+class Outbox:
+    def __init__(self):
+        self.texts = []
+
+    def send_message(self, chat_id, html_text, *, reply_markup=None):
+        self.texts.append(html_text)
+        return [len(self.texts)]
+
+
+def test_new_request_linked_into_a_closed_item_is_alerted(conn):
+    triage.triage_pending(conn, ScriptedLLM(triage={**FYI, "priority": 5}), S)
+    outbox, now = Outbox(), datetime.now()
+    assert notify.send_alerts(conn, S, outbox, "1", now) == 0  # the settling mail is silent
+    _msg(
+        conn,
+        "D",
+        "Hostline Billing <billing@hostline.example>",
+        "Invoice INV-20418 again",
+        "please pay INV-20418 today",
+        0,
+    )
+    ask = {**FYI, "category": "needs-action", "needs_action": True, "priority": 5}
+    triage.triage_pending(conn, ScriptedLLM(resolves=False, triage=ask), S)
+    assert _row(conn, "C")["canonical_id"] == "D"
+    assert notify.send_alerts(conn, S, outbox, "1", now) == 1
+    assert "Invoice INV-20418 again" in outbox.texts[0]
+    assert _row(conn, "R")["auto_closed_by"] == "C"
+
+
+def test_deleting_the_settling_mail_clears_the_auto_close(conn):
+    triage.triage_pending(conn, ScriptedLLM(), S)
+    assert _row(conn, "R")["auto_closed_by"] == "C"
+    _delete_messages(conn, {"C-m1"})
+    r = _row(conn, "R")
+    assert (r["auto_closed_by"], r["auto_closed_at"], r["auto_close_reason"]) == (None, None, None)
+    assert notify.pending_closes(conn) == []
+    ask = {**FYI, "category": "needs-action", "needs_action": True}
+    triage.triage_pending(conn, ScriptedLLM(triage=ask), S)
+    assert _row(conn, "R")["done"] == 0
