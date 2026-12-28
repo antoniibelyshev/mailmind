@@ -120,8 +120,10 @@ def _eligible(
 ) -> list[tuple[sqlite3.Row, str | None]]:
     clause, params = state.open_clause(now)
     # the mail that settled an auto-closed request is the confirmation: no alert of its own
+    # an ended snooze (open, so snoozed_until has passed) is a reminder, due until sent once
     rows = conn.execute(
-        "SELECT t.* FROM threads t WHERE t.triaged_at IS NOT NULL AND t.notified_at IS NULL "
+        "SELECT t.* FROM threads t WHERE t.triaged_at IS NOT NULL "
+        "AND (t.notified_at IS NULL OR t.notified_at < t.snoozed_until) "
         "AND t.id NOT IN (SELECT auto_closed_by FROM threads WHERE auto_closed_by IS NOT NULL) "
         f"AND t.alert_held = ? AND {clause} ORDER BY t.priority DESC, t.last_message_at DESC",
         [int(held), *params],
@@ -133,7 +135,8 @@ def _eligible(
         sender = state.latest_sender(conn, r["id"])
         if is_vip(sender, noise):
             continue
-        if (r["priority"] or 0) >= settings.notify_min_priority or is_vip(sender, vips):
+        wanted = r["snoozed_until"] is not None  # the owner asked for this reminder
+        if wanted or (r["priority"] or 0) >= settings.notify_min_priority or is_vip(sender, vips):
             out.append((r, sender))
     return out
 
@@ -141,7 +144,8 @@ def _eligible(
 def select_alerts(
     conn: sqlite3.Connection, settings: Settings, now: int | None = None
 ) -> list[tuple[sqlite3.Row, str | None]]:
-    """Threads to alert about: priority >= min or VIP sender, open, not yet notified/held."""
+    """Threads to alert about: open, not held, and either not yet notified with priority >= min
+    or a VIP sender, or with a snooze that ended since the last alert."""
     return _eligible(conn, settings, held=False, now=now)
 
 
@@ -197,7 +201,8 @@ def _send_thread(
 def send_alerts(
     conn: sqlite3.Connection, settings: Settings, client: Sender, chat_id: str, now: datetime
 ) -> int:
-    """Alert once per thread, each as its own chat thread. Quiet hours hold alerts for the digest.
+    """Alert once per thread (and once more after each snooze), each as its own chat thread.
+    Quiet hours hold alerts for the digest.
 
     At most [notify] max_alerts_per_run get their own message; the rest share one combined
     message (one chat thread). Returns the number of threads notified. A thread is marked
