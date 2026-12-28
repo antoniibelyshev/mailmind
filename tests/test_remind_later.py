@@ -99,6 +99,18 @@ def test_follow_up_during_snooze_is_alerted_once(conn, clock, thread, priority):
     assert pass_(conn, clock, NOW + 6 * HOUR, sender, llm) == 0
 
 
+def test_split_after_the_reminder_does_not_repeat_it(conn, clock):
+    sender, llm = FakeSender(), LLM()
+    alert_and_snooze(conn, clock, sender)
+    arrive(conn, "m2", "U", NOW + HOUR)
+    assert pass_(conn, clock, NOW + HOUR, sender, llm) == 1
+    assert links.canonical_of(conn, "T") == "U"
+    assert links.unlink(conn, "U", "T")["ok"]
+    llm.priority = 2
+    assert pass_(conn, clock, NOW + 2 * HOUR, sender, llm) == 0
+    assert pass_(conn, clock, NOW + 5 * HOUR, sender, llm) == 0
+
+
 def test_own_reply_leaves_the_reminder_at_its_time(conn, clock):
     sender = FakeSender()
     alert_and_snooze(conn, clock, sender)
