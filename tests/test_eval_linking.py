@@ -1,12 +1,14 @@
+import functools
 import importlib.util
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
 import pytest
 
-from mailmind import state
+from mailmind import db, state
 
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("eval_linking", ROOT / "scripts" / "eval_linking.py")
@@ -17,6 +19,44 @@ _spec.loader.exec_module(ev)
 _, CASES = ev.load_cases()
 POS = [c for c in CASES if c["kind"] == "positive"]
 NEG = [c for c in CASES if c["kind"] == "negative"]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def cheap_eval_db(tmp_path_factory):
+    """The eval creates one SQLite file per case, over a thousand in this module: copy a migrated
+    template instead of migrating each, and skip fsync (nothing has to survive a crash)."""
+    template = tmp_path_factory.mktemp("template") / "eval.db"
+    db.connect(template).close()
+    real = db.connect
+
+    def connect(path):
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(template, path)
+        conn = real(path)
+        conn.execute("PRAGMA journal_mode = MEMORY")
+        conn.execute("PRAGMA synchronous = OFF")
+        return conn
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(db, "connect", connect)
+        yield
+
+
+def _fixture(name):
+    return ev.load_cases(ROOT / "tests" / "fixtures" / "linking" / f"{name}.json")[1]
+
+
+MODES = {"plain": (False, False), "triage": (True, False), "distractors": (True, True)}
+
+
+@functools.cache
+def _run(name, mode):
+    """One eval of a whole fixture set with the well-behaved fake, shared by the tests that only
+    read the report. Runs that patch the code or script the LLM call `ev.run_eval` themselves."""
+    triage_mode, distractors = MODES[mode]
+    fake = ev.FixtureTriageLLM if triage_mode else ev.FixtureLLM
+    return ev.run_eval(fake, _fixture(name), triage_mode=triage_mode, distractors=distractors)
 
 
 def test_fixture_set_size_and_shape():
@@ -38,7 +78,7 @@ def test_fixtures_are_synthetic():
 
 
 def test_eval_with_fake_llm_reports_recall_and_no_false_closes():
-    report = ev.run_eval(ev.FixtureLLM, CASES)
+    report = _run("cases", "plain")
     s = report.summary()
     assert s["positives"] == len(POS) and s["negatives"] == len(NEG)
     assert 0 < s["candidate_recall"] < 1  # current links.py finds only same-domain pairs
@@ -50,10 +90,9 @@ def test_eval_with_fake_llm_reports_recall_and_no_false_closes():
 
 def test_candidate_recall_floor_on_original_and_heldout_fixtures():
     """Regression floor at the values measured in docs/experiments/002 (fast tier)."""
-    s = ev.run_eval(ev.FixtureLLM, CASES).summary()
+    s = _run("cases", "plain").summary()
     assert s["candidate_recall"] >= 0.89 and s["negatives_with_candidate"] <= 13
-    _, held = ev.load_cases(ROOT / "tests" / "fixtures" / "linking" / "heldout.json")
-    h = ev.run_eval(ev.FixtureLLM, held).summary()
+    h = _run("heldout", "plain").summary()
     assert h["candidate_recall"] >= 0.9 and h["negatives_with_candidate"] <= 4
 
 
@@ -75,11 +114,6 @@ def test_scripted_llm_that_links_everything_yields_false_closes():
     assert report.summary()["false_closes"] > 0
 
 
-def _fixture(name):
-    return ev.load_cases(ROOT / "tests" / "fixtures" / "linking" / f"{name}.json")[1]
-
-
-MODES = {"plain": (False, False), "triage": (True, False), "distractors": (True, True)}
 # positives closed (of 28 / 11 / 12); plain mode closes only what the labels find (002/003).
 CLOSED = {
     "cases": {"plain": 27, "triage": 28, "distractors": 28},
@@ -91,10 +125,8 @@ CLOSED = {
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("name", CLOSED)
 def test_closed_rate_and_false_closes_pinned(name, mode):
-    triage_mode, distractors = MODES[mode]
-    fake = ev.FixtureTriageLLM if triage_mode else ev.FixtureLLM
-    report = ev.run_eval(fake, _fixture(name), triage_mode=triage_mode, distractors=distractors)
-    s = report.summary()
+    triage_mode = MODES[mode][0]
+    s = _run(name, mode).summary()
     assert s["closed_rate"] == round(CLOSED[name][mode] / s["positives"], 3)
     assert s["false_closes"] == 0
     if triage_mode:  # the auto-close threshold of record 004
@@ -292,7 +324,7 @@ def test_eval_reports_which_rule_admitted_each_negative():
 
 def test_original_set_recall_and_cross_sender_negatives_pinned():
     """Record 003 landed values (27/28, 0 cross-sender); floors 26/28 and <= 2/30."""
-    s = ev.run_eval(ev.FixtureLLM, CASES).summary()
+    s = _run("cases", "plain").summary()
     assert s["positives"] == 28 and s["negatives"] == 30
     assert round(s["candidate_recall"] * 28) >= 26
     assert s["negatives_cross_sender"] <= 2
@@ -302,8 +334,7 @@ HELD2 = ROOT / "tests" / "fixtures" / "linking" / "heldout2.json"
 
 
 def test_triage_mode_reports_recall_per_source():
-    _, held2 = ev.load_cases(HELD2)
-    s = ev.run_eval(ev.FixtureTriageLLM, held2, triage_mode=True).summary()
+    s = _run("heldout2", "triage").summary()
     src = s["recall_by_source"]
     assert set(src) == {"labels", "llm", "both", "combined"}
     assert src["labels"] < 1 and src["llm"] > 0  # the fake names what the labels missed
@@ -311,7 +342,7 @@ def test_triage_mode_reports_recall_per_source():
     assert s["negatives_llm_admitted"] == s["negatives_llm_only"] == 0
     assert s["false_closes"] == 0 and s["closed_rate"] == 1.0
     # labels-only recall matches the plain mode (labels run before triage, unchanged)
-    plain = ev.run_eval(ev.FixtureLLM, held2).summary()
+    plain = _run("heldout2", "plain").summary()
     assert src["labels"] == plain["candidate_recall"]
 
 
@@ -375,9 +406,14 @@ def _distractor_lists(cases, tmp_path):
     return list(first.values())
 
 
-def test_distractors_list_own_and_other_earlier_threads(tmp_path):
+@pytest.fixture(scope="module")
+def held2_lists(tmp_path_factory):
+    return _distractor_lists(_fixture("heldout2"), tmp_path_factory.mktemp("lists"))
+
+
+def test_distractors_list_own_and_other_earlier_threads(held2_lists):
     _, held2 = ev.load_cases(HELD2)
-    lists = _distractor_lists(held2, tmp_path)
+    lists = held2_lists
     assert len(lists) == len(held2)
     earlier = {c["earlier"]["thread_id"]: c for c in held2}
     for _case, ids in lists:
@@ -389,9 +425,9 @@ def test_distractors_list_own_and_other_earlier_threads(tmp_path):
     assert any(len(ids) > 1 for _, ids in lists)
 
 
-def test_distractor_list_is_capped_and_shuffled_with_fixed_seed(tmp_path, monkeypatch):
+def test_distractor_list_is_capped_and_shuffled_with_fixed_seed(held2_lists, tmp_path, monkeypatch):
     _, held2 = ev.load_cases(HELD2)
-    first = _distractor_lists(held2, tmp_path / "a")
+    first = held2_lists
     assert max(len(ids) for _, ids in first) > 3
     assert _distractor_lists(held2, tmp_path / "b") == first  # fixed seed: reproducible
     assert any(ids != sorted(ids) for _, ids in first)  # not in the production order
@@ -418,7 +454,7 @@ def test_distractor_run_counts_wrong_target_picks():
     )
     assert s["false_closes"] == 0  # naming is not enough: the verdict decides what closes
     # the well-behaved fake never picks a wrong target
-    ok = ev.run_eval(ev.FixtureTriageLLM, held2, triage_mode=True, distractors=True).summary()
+    ok = _run("heldout2", "distractors").summary()
     assert ok["wrong_target_picks"] == 0 and ok["llm_admitted_incl_wrong_target"] == 0
     assert ok["recall_by_source"]["combined"] == 1.0
 
