@@ -409,6 +409,7 @@ def triage_pending(
                 r, category="noise", priority=1, needs_reply=False, needs_action=False, action=None
             )
         now = int(time.time())
+        reminder = _pending_reminder(conn, members)  # read before the update clears it
         with conn:
             conn.execute(
                 "UPDATE threads SET category=?, priority=?, summary=?, state_json=?, "
@@ -435,6 +436,8 @@ def triage_pending(
         if settings.link_max_candidates > 0:
             # a 'resolved' link of this item may settle an earlier open request (local only)
             run.closed += links.auto_close(conn, settings, members)
+        if reminder is not None:  # after auto_close: a snoozed request is never closed
+            _keep_reminder(conn, canonical, members, messages, reminder, now)
         if r.settles:
             # the named open items become candidates for the normal per-pair verdict; they
             # are never closed here. A new link sends the merged item back to triage, where
@@ -447,6 +450,40 @@ def triage_pending(
                         "UPDATE threads SET triaged_at = NULL WHERE id = ?", (new_canonical,)
                     )
     return run
+
+
+def _pending_reminder(conn: sqlite3.Connection, members: list[str]) -> int | None:
+    """The end of the item's snooze if its reminder was not sent yet, else None. Looks at all
+    members: a new linked thread has no snooze, and only the canonical one is marked notified."""
+    until, notified = conn.execute(
+        "SELECT MAX(snoozed_until), MAX(notified_at) FROM threads "
+        f"WHERE id IN ({','.join('?' * len(members))})",
+        members,
+    ).fetchone()
+    if until is None or (notified is not None and notified >= until):
+        return None
+    return until
+
+
+def _keep_reminder(
+    conn: sqlite3.Connection,
+    canonical: str,
+    members: list[str],
+    messages: list[sqlite3.Row],
+    until: int,
+    now: int,
+) -> None:
+    """Re-triage must not drop a promised reminder: it is due now, as the alert about the new
+    mail (whatever its priority). After the owner's own mail it keeps its time."""
+    own = links._from_owner(conn, messages[-1]["thread_id"], links.owner_identity(conn)[0])
+    if not own:
+        until = min(until, now)
+    with conn:
+        conn.executemany(
+            "UPDATE threads SET snoozed_until = ? WHERE id = ? AND done = 0",
+            [(until, m) for m in members],
+        )
+        conn.execute("UPDATE threads SET notified_at = NULL WHERE id = ?", (canonical,))
 
 
 def _item_context(
