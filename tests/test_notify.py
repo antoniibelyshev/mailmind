@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from conftest import NOW, add_thread
-from mailmind import notify, state
+from mailmind import assistant, notify, state
 from mailmind.config import Settings, load_settings
 
 
@@ -210,3 +210,62 @@ def test_alert_and_digest_items_get_buttons_but_combined_messages_do_not(conn, s
     notify.send_digest(conn, Settings(digest_max_items=2), sender, "9", NOW)
     # header, 2 items with buttons, one "N more" without
     assert [("reply_markup" in k) for k in sender.kwargs] == [False, True, True, False]
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """state.snooze rejects past dates by the wall clock: pin it to NOW."""
+    monkeypatch.setattr(state.time, "time", lambda: NOW.timestamp())
+
+
+def press_remind_later(conn, mail_id, now):
+    return notify.ACTIONS["r"][1](conn, Settings(), mail_id, now)
+
+
+def test_remind_later_sends_the_alert_again_once(conn, sender, clock):
+    add_thread(conn, "a", subject="Invoice", priority=5)
+    assert notify.send_alerts(conn, Settings(), sender, "9", NOW) == 1
+    assert press_remind_later(conn, "a", NOW) == "⏰ Reminded in 4h"
+    later = NOW + timedelta(hours=4)
+    assert notify.send_alerts(conn, Settings(), sender, "9", later - timedelta(minutes=1)) == 0
+    assert notify.send_alerts(conn, Settings(), sender, "9", later) == 1
+    assert "Invoice" in sender.sent[-1][1]
+    assert notify.send_alerts(conn, Settings(), sender, "9", later) == 0
+    assert notify.send_alerts(conn, Settings(), sender, "9", later + timedelta(days=1)) == 0
+    # a second snooze reminds again
+    state.snooze(conn, "a", (later + timedelta(days=2)).isoformat())
+    assert notify.send_alerts(conn, Settings(), sender, "9", later + timedelta(days=3)) == 1
+
+
+def test_assistant_snooze_reminds_below_the_alert_priority(conn, sender, clock):
+    add_thread(conn, "lo", priority=2)  # e.g. a digest item: never alerted
+    assistant.run_tool(conn, "snooze", {"id": "lo", "until": "2027-01-17"})
+    assert notify.send_alerts(conn, Settings(), sender, "9", NOW) == 0
+    after = at(12, day=17)
+    assert notify.send_alerts(conn, Settings(), sender, "9", after) == 1
+    assert notify.send_alerts(conn, Settings(), sender, "9", after) == 0
+
+
+def test_reminder_ending_in_quiet_hours_goes_to_the_digest_once(conn, sender, clock):
+    settings = Settings(quiet_hours="22:00-07:00")
+    # held and then delivered by a digest before
+    add_thread(conn, "a", subject="Invoice", priority=5, alert_held=1, notified_at=1)
+    state.snooze(conn, "a", at(23).isoformat())
+    assert notify.send_alerts(conn, settings, sender, "9", at(23, 30)) == 0
+    assert not sender.sent
+    morning = at(8, day=16)
+    notify.send_digest(conn, settings, sender, "9", morning)
+    assert any("Held during quiet hours" in t and "Invoice" in t for _, t in sender.sent)
+    assert notify.send_alerts(conn, settings, sender, "9", morning) == 0
+    assert "Held during" not in notify.build_digest(conn, settings, morning)[0]
+
+
+@pytest.mark.parametrize("cancel", ["done", "noise"])
+def test_no_reminder_for_done_or_noise_threads(conn, sender, clock, cancel):
+    add_thread(conn, "a", priority=5, notified_at=1)
+    press_remind_later(conn, "a", NOW)
+    if cancel == "done":
+        state.mark_done(conn, "a")
+    else:
+        state.set_sender_rule(conn, "a@x.com", "noise")
+    assert notify.send_alerts(conn, Settings(), sender, "9", NOW + timedelta(hours=5)) == 0

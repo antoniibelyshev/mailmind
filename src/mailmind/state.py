@@ -126,7 +126,9 @@ def snooze(conn: sqlite3.Connection, thread_id: str, until: str) -> dict[str, An
     members = members_of(conn, thread_id)  # a linked item: snooze applies to all its threads
     with conn:
         conn.executemany(
-            "UPDATE threads SET snoozed_until = ? WHERE id = ?", [(ts, m) for m in members]
+            # alert_held = 0: a reminder that was held before is due again after this snooze
+            "UPDATE threads SET snoozed_until = ?, alert_held = 0 WHERE id = ?",
+            [(ts, m) for m in members],
         )
     return {
         "ok": True,
