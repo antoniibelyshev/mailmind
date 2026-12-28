@@ -365,6 +365,9 @@ def _parse_settings(cfg_path: Path, env: Mapping[str, str]) -> Settings:
     extra_shared = links.get("shared_domains", ())
     if isinstance(extra_shared, str):
         extra_shared = [extra_shared]
+    vip_senders = triage.get("vip_senders", ())
+    if isinstance(vip_senders, str):
+        vip_senders = [vip_senders]
     creds_raw = sync.get("credentials_path")
     return Settings(
         data_dir=Path(data.get("data_dir", defaults.data_dir)).expanduser(),
@@ -376,7 +379,7 @@ def _parse_settings(cfg_path: Path, env: Mapping[str, str]) -> Settings:
         digest_time=digest_time,
         secrets=secrets,
         about_me=str(triage.get("about_me", defaults.about_me)),
-        vip_senders=tuple(str(v).lower() for v in triage.get("vip_senders", ())),
+        vip_senders=tuple(str(v).lower() for v in vip_senders),
         triage_batch_limit=int(triage.get("batch_limit", defaults.triage_batch_limit)),
         notify_min_priority=int(notify.get("min_priority", defaults.notify_min_priority)),
         notify_max_alerts_per_run=max_alerts,

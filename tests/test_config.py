@@ -30,6 +30,12 @@ def test_file_overrides_defaults(tmp_path):
     assert s.digest_time == "07:30"
 
 
+def test_vip_senders_plain_string_is_one_address(tmp_path):
+    cfg = tmp_path / "c.toml"
+    cfg.write_text('[triage]\nvip_senders = "Boss@Example.com"\n')
+    assert load_settings(cfg, env={}).vip_senders == ("boss@example.com",)
+
+
 def test_secrets_only_from_env(tmp_path):
     cfg = tmp_path / "c.toml"
     cfg.write_text('anthropic_api_key = "nope"\n[telegram]\ntoken = "nope"\n')

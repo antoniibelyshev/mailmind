@@ -141,8 +141,7 @@ def normalize_pattern(sender: str) -> str:
     """'Bob <Bob@Acme.com>' -> 'bob@acme.com'; '@acme.com' / 'acme.com' -> '@acme.com'."""
     m = re.search(r"[\w.+'-]+@[\w.-]+", sender or "")
     if m:
-        pat = m.group(0).lower()
-        return pat if not pat.startswith("@") else pat
+        return m.group(0).lower()
     dom = (sender or "").strip().lower().lstrip("@")
     if re.fullmatch(r"[\w-]+(\.[\w-]+)+", dom):
         return "@" + dom
