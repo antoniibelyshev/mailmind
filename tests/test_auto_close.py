@@ -3,7 +3,7 @@
 import sqlite3
 import time
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -402,7 +402,7 @@ def test_migration_on_populated_db_keeps_links_and_adds_fields():
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("INSERT INTO thread_links VALUES ('X', 'Y', 'resolved', 1, 'r', 's', 1)")
 
-    assert db.migrate(conn) == len(db.MIGRATIONS) == 9
+    assert db.migrate(conn) == len(db.MIGRATIONS) == 10
 
     assert [tuple(r) for r in conn.execute("SELECT * FROM thread_links ORDER BY 1, 2")] == rows
     conn.execute("INSERT INTO thread_links VALUES ('X', 'Y', 'resolved', 1, 'r', 's', 1)")
@@ -473,6 +473,34 @@ def test_new_request_linked_into_a_closed_item_is_alerted(conn):
     assert notify.send_alerts(conn, S, outbox, "1", now) == 1
     assert "Invoice INV-20418 again" in outbox.texts[0]
     assert _row(conn, "R")["auto_closed_by"] == "C"
+
+
+def test_new_request_in_the_settling_thread_is_alerted_and_reminded(conn):
+    triage.triage_pending(conn, ScriptedLLM(triage={**FYI, "priority": 5}), S)
+    outbox, now = Outbox(), datetime.now()
+    assert notify.send_alerts(conn, S, outbox, "1", now) == 0  # the settling mail is silent
+    # days_ago < 0: dated after the receipt
+    _msg(conn, "C", "PayCo <receipts@payco.example>", "Payment FAILED", "pay again", -0.001, n=2)
+    ask = {**FYI, "category": "needs-action", "needs_action": True, "priority": 5}
+    triage.triage_pending(conn, ScriptedLLM(resolves=False, triage=ask), S)
+    assert notify.send_alerts(conn, S, outbox, "1", now) == 1
+    assert "Payment FAILED" in outbox.texts[0]
+    state.snooze(conn, "C", (now + timedelta(hours=1)).isoformat())
+    assert notify.send_alerts(conn, S, outbox, "1", now + timedelta(hours=2)) == 1
+    assert "Payment FAILED" in outbox.texts[1]
+
+
+def test_migration_records_the_settling_mail_of_existing_closes(conn):
+    triage.triage_pending(conn, ScriptedLLM(), S)
+    settled = _row(conn, "R")["auto_closed_by_last"]
+    assert settled == _row(conn, "C")["last_message_at"]
+    # mail that arrived after the close, before the upgrade
+    _msg(conn, "C", "PayCo <receipts@payco.example>", "Payment FAILED", "pay again", -1, n=2)
+    with conn:
+        conn.execute("ALTER TABLE threads DROP COLUMN auto_closed_by_last")
+        conn.execute("DELETE FROM schema_version WHERE version = 10")
+    db.migrate(conn)
+    assert _row(conn, "R")["auto_closed_by_last"] == settled
 
 
 def test_deleting_the_settling_mail_clears_the_auto_close(conn):

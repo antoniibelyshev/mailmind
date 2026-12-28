@@ -122,12 +122,14 @@ def _eligible(
     conn: sqlite3.Connection, settings: Settings, held: bool, now: int | None = None
 ) -> list[tuple[sqlite3.Row, str | None]]:
     clause, params = state.open_clause(now)
-    # the mail that settled an auto-closed request is the confirmation: no alert of its own
+    # the mail that settled an auto-closed request is the confirmation: no alert of its own,
+    # but newer mail in that thread is alerted as usual
     # an ended snooze (open, so snoozed_until has passed) is a reminder, due until sent once
     rows = conn.execute(
         "SELECT t.* FROM threads t WHERE t.triaged_at IS NOT NULL "
         "AND (t.notified_at IS NULL OR t.notified_at < t.snoozed_until) "
-        "AND t.id NOT IN (SELECT auto_closed_by FROM threads WHERE auto_closed_by IS NOT NULL) "
+        "AND NOT EXISTS (SELECT 1 FROM threads c WHERE c.auto_closed_by = t.id "
+        "AND t.last_message_at <= c.auto_closed_by_last) "
         f"AND t.alert_held = ? AND {clause} ORDER BY t.priority DESC, t.last_message_at DESC",
         [int(held), *params],
     ).fetchall()

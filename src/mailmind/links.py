@@ -1316,9 +1316,10 @@ def auto_close(
         mark_done(conn, earlier["id"])
         with conn:
             conn.execute(
-                "UPDATE threads SET auto_closed_by = ?, auto_closed_at = ?, "
-                "auto_close_reason = ?, auto_close_notified_at = NULL WHERE id = ?",
-                (later["id"], now, reason, earlier["id"]),
+                "UPDATE threads SET auto_closed_by = ?, auto_closed_by_last = ?, "
+                "auto_closed_at = ?, auto_close_reason = ?, auto_close_notified_at = NULL "
+                "WHERE id = ?",
+                (later["id"], later["last_message_at"], now, reason, earlier["id"]),
             )
         log.info("auto-closed thread %s (settled by %s)", earlier["id"], later["id"])
         closed.append(
