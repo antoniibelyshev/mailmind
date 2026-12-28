@@ -1,6 +1,7 @@
 import base64
 import os
 import stat
+import time
 
 import pytest
 
@@ -178,12 +179,59 @@ def test_label_change_of_unstored_message(conn):
     conn.execute("UPDATE threads SET triaged_at = 5, notified_at = 6")
     conn.commit()
     g.messages["old"] = msg("old", body="older")  # e.g. predates the backfill window
-    g.messages["other"] = msg("other", tid="t2")
+    g.messages["other"] = msg("other", tid="t2", date=int(time.time() * 1000))
     g.history = (set(), set(), "11", {"old": {"INBOX": False}, "other": {"STARRED": True}})
     r = run_sync(conn, g)
     assert (r.fetched, r.changed_threads) == (2, 1)
     rows = conn.execute("SELECT id, triaged_at, notified_at FROM threads ORDER BY id")
     assert [tuple(row) for row in rows] == [("t1", 5, 6), ("t2", None, None)]
+
+
+@pytest.mark.parametrize(
+    "age_days, labels, picked_up",
+    [(8, ("INBOX",), False), (1, ("TRASH",), False), (1, ("INBOX",), True)],
+    ids=["older-than-window", "trashed", "recent"],
+)
+def test_label_change_alerts_only_recent_unstored_mail(conn, age_days, labels, picked_up):
+    from conftest import NOW
+    from mailmind import notify, triage
+    from mailmind.config import Settings
+
+    class LLM:
+        calls = 0
+
+        def complete_json(self, **kw):
+            self.calls += 1
+            return {
+                "category": "needs-reply",
+                "priority": 5,
+                "summary": "asks",
+                "needs_reply": True,
+                "needs_action": False,
+                "action": "",
+                "state": "open",
+            }
+
+    class Sender:
+        sent = 0
+
+        def send_message(self, chat_id, text, **kw):
+            self.sent += 1
+
+    g, llm, sender = FakeGmail(), LLM(), Sender()
+    settings = Settings(link_max_candidates=0)
+    run_sync(conn, g, backfill_days=7)
+    date = int((time.time() - age_days * 86400) * 1000)
+    g.messages["m1"] = msg("m1", date=date, labels=labels)
+    g.history = (set(), set(), "11", {"m1": {"UNREAD": False}})
+    r = run_sync(conn, g, backfill_days=7)
+    triage.triage_pending(conn, llm, settings)
+    notify.send_alerts(conn, settings, sender, "9", NOW)
+
+    expected = int(picked_up)
+    assert (r.changed_threads, llm.calls, sender.sent) == (expected, expected, expected)
+    assert conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == expected
+    assert get_history_id(conn) == "11"
 
 
 def test_label_change_to_sent_drops_sender_labels(conn):
