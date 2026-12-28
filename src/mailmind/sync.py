@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 
 from .gmail import GmailClient, HistoryExpired
-from .links import store_header_labels, store_labels
+from .links import _seconds, store_header_labels, store_labels
 from .mime import parse_message
 
 HISTORY_KEY = "history_id"
@@ -266,11 +266,6 @@ def run_backfill(
 
 
 ON_DEMAND_MAX = 25
-
-
-def _seconds(ts: int | None) -> int:
-    ts = ts or 0
-    return ts // 1000 if ts > 100_000_000_000 else ts
 
 
 def fetch_on_demand(

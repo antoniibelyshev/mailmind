@@ -875,6 +875,11 @@ def _seconds(ts: int | None) -> int:
     return ts // 1000 if ts > 100_000_000_000 else ts
 
 
+def _seconds_sql(column: str) -> str:
+    """`_seconds` as an SQL expression over `column` (NULL stays NULL)."""
+    return f"(CASE WHEN {column} > 100000000000 THEN {column} / 1000 ELSE {column} END)"
+
+
 @dataclass(frozen=True)
 class Candidate:
     thread_id: str
@@ -1005,8 +1010,9 @@ def _clip(text: str | None, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + " …[truncated]"
 
 
-def _neutralize(text: str) -> str:
-    return re.sub(r"<(/?)\s*thread_data", r"<\1_thread_data", text, flags=re.I)
+def _neutralize(text: str, tags: str = "thread_data") -> str:
+    """Stop email text from closing/opening our delimiter tags (`tags`: regex alternation)."""
+    return re.sub(rf"<(/?)\s*({tags})", r"<\1_\2", text, flags=re.I)
 
 
 def _thread_block(

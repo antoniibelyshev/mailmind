@@ -26,7 +26,7 @@ def pipeline(conn, sender, sync=None, triage=None, chat="9", settings=None):
     )
 
 
-def test_tick_runs_sync_triage_alerts_and_digest(conn, sender):
+def test_cycle_then_digest_runs_sync_triage_alerts_and_digest(conn, sender):
     add_thread(conn, "a", subject="Urgent", priority=5)
     order = []
     p = pipeline(
@@ -35,11 +35,11 @@ def test_tick_runs_sync_triage_alerts_and_digest(conn, sender):
         sync=lambda c: order.append("sync") or SyncResult("incremental", 2, 1, 0),
         triage=lambda c: order.append("triage") or TriageRun(1, 0),
     )
-    res = p.tick()
+    res = p.cycle()
     assert order == ["sync", "triage"] and not res.failed
-    assert "Alerts sent: 1" in res.summary() and "Digest sent" in res.summary()
+    assert "Alerts sent: 1" in res.summary() and p.digest_if_due()
     assert len(sender.sent) == 3  # alert + digest header + digest item
-    assert p.tick().summary().count("Digest sent") == 0  # not due again today
+    assert not p.digest_if_due()  # not due again today
 
 
 def test_errors_are_isolated_and_reported(conn, sender):
@@ -48,7 +48,7 @@ def test_errors_are_isolated_and_reported(conn, sender):
     def bad_sync(c):
         raise ConnectionError("offline")
 
-    res = pipeline(conn, sender, sync=bad_sync).tick()
+    res = pipeline(conn, sender, sync=bad_sync).cycle()
     assert res.failed and "sync failed: ConnectionError" in res.summary()
     assert "Triaged 1" in res.summary() and "Alerts sent: 1" in res.summary()
 
@@ -58,7 +58,7 @@ def test_auth_error_logs_one_line_without_traceback(conn, sender, caplog):
         raise AuthError("not authorized; run `mailmind auth` first")
 
     with caplog.at_level(logging.ERROR, logger="mailmind.run"):
-        res = pipeline(conn, sender, sync=unauthorized).tick()
+        res = pipeline(conn, sender, sync=unauthorized).cycle()
     assert "sync failed: AuthError: not authorized" in res.summary()
     recs = [r for r in caplog.records if r.name == "mailmind.run"]
     assert len(recs) == 1 and recs[0].exc_info is None
@@ -70,12 +70,14 @@ def test_unexpected_error_logs_traceback(conn, sender, caplog):
         raise ConnectionError("offline")
 
     with caplog.at_level(logging.ERROR, logger="mailmind.run"):
-        pipeline(conn, sender, sync=bad).tick()
+        pipeline(conn, sender, sync=bad).cycle()
     assert any(r.exc_info for r in caplog.records)
 
 
 def test_without_telegram_alerts_and_digest_are_skipped(conn):
-    res = pipeline(conn, None, chat=None).tick()
+    p = pipeline(conn, None, chat=None)
+    assert not p.digest_if_due()
+    res = p.cycle()
     assert not res.failed and "Telegram is not configured" in res.summary()
 
 
