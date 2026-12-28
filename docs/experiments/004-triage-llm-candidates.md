@@ -169,6 +169,36 @@ Per case (fixture ids only):
   stayed open, 10 had the stored verdict `resolved`: p03, p07, p08, p16, p17, p26, h-p03, h-p10,
   h-p11, h2-p09. Run 2 did not record which `auto_close` rule stopped them.
 
+### Run 3
+Run 2026-12-28 by the owner's helper on main `332bca8`: real Claude, the owner's config,
+`--triage --distractors --cases --real`, 0 LLM errors, 192 calls, the three sets as separate
+processes. This is the first real run after `item-has-other-requests` and the twin fix (TASK-8),
+so it is comparable to neither run 1 nor run 2.
+
+| set | closed_rate | actual_false_closes | false_closes (incl. linked-only) |
+|---|---|---|---|
+| original (`cases.json`) | 0.786 | 0 | 3 |
+| held-out (`heldout.json`) | 0.727 | 0 | 1 |
+| held-out-2 (`heldout2.json`) | 0.667 | 0 | 2 |
+
+- No-false-close part of the goal (`actual_false_closes` 0): met on all three sets.
+  `closed_rate` ≥ 0.9: missed on all three.
+- The 13 of 51 positives that stayed open, by `blocked` rule (fixture ids):
+
+| `blocked` | positives | detail |
+|---|---|---|
+| `later-asks-something` | 8: p07, p15, p17, p23, h-p03, h-p11, h2-p01, h2-p09 | all `resolved`, confidence 0.90-0.98 |
+| `low-confidence` | 2: p03, p12 | both 0.80 |
+| verdict only `related` | 2: h-p06, h2-p11 | |
+| not linked | 1: h2-p10 | |
+
+- What-if arithmetic for the owner's decision (no change made):
+  - If `later-asks-something` no longer blocked a `resolved` pair, `closed_rate` would be
+    26/28 = 0.929 (original), 10/11 = 0.909 (held-out) and 10/12 = 0.833 (held-out-2).
+  - Lowering `auto_close_confidence` to 0.80 as well gives 28/28 on `cases.json` only.
+  - held-out-2 needs at least 11/12, so it would also need h2-p10 or h2-p11 fixed.
+  - Any rule change needs another real run to check false closes.
+
 ## Verdict
 **Missed.**
 
@@ -194,6 +224,8 @@ were only linked (`would_close`), not just ones actually closed (`Report.summary
 (a separate task).
 
 Run 2 (2026-12-26): **missed** on all three sets (`closed_rate` < 0.9); the toggle stays off.
+
+Run 3 (2026-12-28): missed (closed_rate); no actual false closes; the toggle stays off.
 
 ## Offline analysis of run 2 (no model calls)
 
