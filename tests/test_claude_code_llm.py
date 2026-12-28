@@ -1,5 +1,7 @@
 import json
 import subprocess
+import sys
+import types
 
 import pytest
 
@@ -155,7 +157,9 @@ def settings(backend="auto", key=None, path=None):
 
 
 def test_auto_selection(monkeypatch):
-    monkeypatch.setattr("anthropic.Anthropic", lambda **kw: object())
+    # a stub module: importing the real SDK made this the slowest test of a fresh environment
+    sdk = types.SimpleNamespace(Anthropic=lambda **kw: object())
+    monkeypatch.setitem(sys.modules, "anthropic", sdk)
     assert isinstance(make_llm(settings(key="k"), which=lambda n: "/bin/claude"), AnthropicLLM)
     assert isinstance(make_llm(settings(), which=lambda n: "/bin/claude"), ClaudeCodeLLM)
     with pytest.raises(LLMError, match="ANTHROPIC_API_KEY"):
