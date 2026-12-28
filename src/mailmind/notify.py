@@ -155,8 +155,13 @@ def select_alerts(
 
 
 def _mark_notified(conn: sqlite3.Connection, ids: list[str], ts: int) -> None:
+    # snoozed linked members count as reminded too, so splitting the item later sends no repeat
     with conn:
-        conn.executemany("UPDATE threads SET notified_at = ? WHERE id = ?", [(ts, i) for i in ids])
+        conn.executemany(
+            "UPDATE threads SET notified_at = ? "
+            "WHERE id = ? OR (canonical_id = ? AND snoozed_until IS NOT NULL)",
+            [(ts, i, i) for i in ids],
+        )
 
 
 def _new_chat_thread(conn: sqlite3.Connection, kind: str, context: dict, ts: int) -> int:

@@ -105,7 +105,8 @@ Options in `config.toml`: `[digest] time = "08:00"` (local time), `[notify] min_
 and `quiet_hours = "22:00-07:00"`. Alerts are sent once per thread with priority >=
 `min_priority` or from a VIP sender; during quiet hours they are held and included in the next
 digest instead. A snoozed thread ("Remind later", or asked in chat) is alerted once more when
-the snooze ends, whatever its priority.
+the snooze ends, whatever its priority. If new mail arrives in it (or in a linked thread)
+before that, the reminder comes right away instead; your own reply leaves it at its time.
 
 ### One bot for all your projects (telegram-hub)
 
