@@ -102,7 +102,9 @@ def upsert_message(conn: sqlite3.Connection, rec: dict) -> bool:
             rec.get("references"),
         )
     if changed:  # let triage pick the thread up again
-        conn.execute("UPDATE threads SET triaged_at = NULL WHERE id = ?", (rec["thread_id"],))
+        conn.execute(
+            "UPDATE threads SET triaged_at = NULL, keep_state = 0 WHERE id = ?", (rec["thread_id"],)
+        )
     return changed
 
 

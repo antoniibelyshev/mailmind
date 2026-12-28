@@ -1391,6 +1391,17 @@ def members_of(conn: sqlite3.Connection, thread_id: str) -> list[str]:
     return [canonical, *others]
 
 
+def retriage(conn: sqlite3.Connection, thread_ids: Iterable[str]) -> None:
+    """Queue triage again because links changed, not the mail: done/snooze state is kept. A
+    thread already queued stays as it is (it may hold new mail)."""
+    with conn:
+        conn.executemany(
+            "UPDATE threads SET keep_state = (triaged_at IS NOT NULL OR keep_state), "
+            "triaged_at = NULL WHERE id = ?",
+            [(t,) for t in thread_ids],
+        )
+
+
 def unlink(conn: sqlite3.Connection, thread_id: str, other_id: str | None = None) -> dict:
     """Undo a wrong link. With `other_id`, split that pair (detaching `other_id` from the group
     if they stay connected through others); otherwise detach `thread_id` from its group.
@@ -1416,8 +1427,5 @@ def unlink(conn: sqlite3.Connection, thread_id: str, other_id: str | None = None
             return {"error": f"thread {thread_id!r} is not linked to other threads"}
         detach(thread_id)
     canonicals = {regroup(conn, m)[0] for m in before}
-    with conn:
-        conn.executemany(
-            "UPDATE threads SET triaged_at = NULL WHERE id = ?", [(c,) for c in canonicals]
-        )
+    retriage(conn, canonicals)
     return {"ok": True, "items": sorted(members_of(conn, c) for c in canonicals)}

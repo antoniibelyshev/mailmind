@@ -158,6 +158,8 @@ MIGRATIONS: list[str] = [
              ELSE m.internal_date END) <= threads.auto_closed_at
     ) WHERE auto_closed_by IS NOT NULL;
     """,
+    # The pending re-triage (triaged_at NULL) has no new mail: done/snooze/held alert stay.
+    "ALTER TABLE threads ADD COLUMN keep_state INTEGER NOT NULL DEFAULT 0;",
 ]
 
 
