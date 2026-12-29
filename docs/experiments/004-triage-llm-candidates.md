@@ -197,6 +197,10 @@ so it is comparable to neither run 1 nor run 2.
     26/28 = 0.929 (original), 10/11 = 0.909 (held-out) and 10/12 = 0.833 (held-out-2).
   - Lowering `auto_close_confidence` to 0.80 as well gives 28/28 on `cases.json` only.
   - held-out-2 needs at least 11/12, so it would also need h2-p10 or h2-p11 fixed.
+  - These figures are upper bounds: `links.close_blocker` reports only the first rule that blocks
+    a pair, so removing one does not show that no other condition (e.g. `later-from-owner` or
+    `item-has-other-requests`, both checked after `later-asks-something`) would block the same
+    pair, and they say nothing about new false closes, which only another real run can measure.
   - Any rule change needs another real run to check false closes.
 
 ## Verdict
