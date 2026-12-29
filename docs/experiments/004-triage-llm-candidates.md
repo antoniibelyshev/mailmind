@@ -202,6 +202,13 @@ so it is comparable to neither run 1 nor run 2.
     `item-has-other-requests`, both checked after `later-asks-something`) would block the same
     pair, and they say nothing about new false closes, which only another real run can measure.
   - Any rule change needs another real run to check false closes.
+- Update (TASK-30): the owner decided on 2026-12-28 to close such a pair and keep the new ask
+  open. `later-asks-something` no longer exists: when the later mail is needs-action/needs-reply,
+  `auto_close` closes the earlier request only and the later thread stays open (design note §3).
+  All other rules, the thresholds and the prompts are unchanged. With the scripted fake
+  answering needs-action for every later mail (`--triage --distractors`), `closed_rate` is 1.0
+  and `actual_false_closes` 0 on all three sets. **No real-model run has measured this change**;
+  the run 3 numbers and the verdict below stand.
 
 ## Verdict
 **Missed.**

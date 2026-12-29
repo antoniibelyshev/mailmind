@@ -535,7 +535,7 @@ def _variant(case_id, confidence=0.95, later_category=None):
     "confidence,category,rule",
     [
         (0.7, None, "low-confidence"),
-        (0.95, "needs-action", "later-asks-something"),
+        (0.7, "needs-action", "low-confidence"),
         (0.95, "noise", "later-noise"),
     ],
 )
@@ -550,24 +550,36 @@ def test_resolved_but_open_positive_names_the_blocking_rule(confidence, category
     }
 
 
-def test_closed_positive_explains_the_close_and_has_no_blocker():
-    case, llm = _variant("p04")
+@pytest.mark.parametrize("category", ["fyi", "needs-action", "needs-reply"])
+def test_closed_positive_explains_the_close_and_has_no_blocker(category):
+    case, llm = _variant("p04", later_category=category)
     detail = ev.run_eval(llm, [case]).results[0].detail()
     assert detail["blocked"] is None
-    assert detail["close"] == {"via": "pair", "confidence": 0.95, "later_category": "fyi"}
+    assert detail["close"] == {"via": "pair", "confidence": 0.95, "later_category": category}
 
 
-def test_json_cases_explanations_carry_no_mail_text(monkeypatch, capsys):
-    class NeedsAction(ev.FixtureTriageLLM):
+@pytest.mark.parametrize("name", CLOSED)
+def test_settling_mails_that_ask_something_new_still_count_as_closed(name):
+    class Asks(ev.FixtureTriageLLM):
         def complete_json(self, **kw):
             out = super().complete_json(**kw)
             return {**out, "category": "needs-action"} if "category" in out else out
 
-    monkeypatch.setattr(ev, "FixtureTriageLLM", NeedsAction)
+    s = ev.run_eval(Asks, _fixture(name), None, True, True).summary()
+    assert (s["closed_rate"], s["actual_false_closes"]) == (1.0, 0)
+
+
+def test_json_cases_explanations_carry_no_mail_text(monkeypatch, capsys):
+    class Noise(ev.FixtureTriageLLM):
+        def complete_json(self, **kw):
+            out = super().complete_json(**kw)
+            return {**out, "category": "noise"} if "category" in out else out
+
+    monkeypatch.setattr(ev, "FixtureTriageLLM", Noise)
     args = ["--triage", "--json", "--cases", "--fixtures", str(HELD2)]
     assert ev.main(args) == 0
     blocked = [c["blocked"] for c in json.loads(capsys.readouterr().out)["cases"] if c["blocked"]]
-    assert blocked and {b["rule"] for b in blocked} == {"later-asks-something"}
+    assert blocked and {b["rule"] for b in blocked} == {"later-noise"}
     text = json.dumps(blocked)
     mail = [
         m[k] for c in _fixture("heldout2") for m in (c["earlier"], c["later"]) for k in _MAIL_FIELDS

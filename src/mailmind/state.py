@@ -48,6 +48,11 @@ def mark_done(conn: sqlite3.Connection, thread_id: str, done: bool = True) -> di
     if not _thread_exists(conn, thread_id):
         return {"error": f"no thread with id {thread_id!r}"}
     members = members_of(conn, thread_id)  # a linked item: done applies to all its threads
+    settled = links.settled_of(conn, members)
+    if done and thread_id in settled:
+        members = [thread_id]  # closed already: a newer request in its item stays open
+    elif not done:
+        members = [m for m in members if m == thread_id or m not in settled]
     with conn:
         conn.executemany(
             "UPDATE threads SET done = ?, snoozed_until = NULL WHERE id = ?",
@@ -59,13 +64,29 @@ def mark_done(conn: sqlite3.Connection, thread_id: str, done: bool = True) -> di
     return out
 
 
+def _is_request(conn: sqlite3.Connection, thread_id: str) -> bool:
+    row = conn.execute("SELECT id, category FROM threads WHERE id = ?", (thread_id,)).fetchone()
+    return row is not None and links.later_category(conn, row) in links.CLOSABLE_CATEGORIES
+
+
+def _is_done_request(conn: sqlite3.Connection, thread_id: str) -> bool:
+    done = conn.execute(
+        "SELECT done FROM threads WHERE id = ?", (links.canonical_of(conn, thread_id),)
+    ).fetchone()[0]
+    return bool(done) and _is_request(conn, thread_id)
+
+
 def reopen(conn: sqlite3.Connection, thread_id: str) -> dict[str, Any]:
     """Undo an auto-close (design note §5), or reopen a done item. Local only.
 
-    For each auto-closed thread of `thread_id`'s item: the pair (closed thread, the later
-    thread that closed it) is stored as 'unlinked' (split, never linked or closed again), the
-    auto-close fields are cleared, the threads of the former item are reopened (done=0) and
-    the closed thread's item goes back to triage. Without an auto-close it is mark_done(False).
+    Undone are: the close of `thread_id` itself, else the closes it caused, else all closes in
+    its item. For each, the pair (closed thread, the later thread that closed it) is stored as
+    'unlinked' (split, never linked or closed again), the auto-close fields are cleared, the
+    threads of the former item are reopened (done=0) and the closed thread's item goes back to
+    triage. Two kinds of threads keep their state: those settled by another auto-close, and the
+    later thread's item when it is a request of its own (the close left it alone).
+    Without an auto-close, or when `thread_id` is such a later request that the owner marked
+    done, it is mark_done(False).
     """
     if not _thread_exists(conn, thread_id):
         return {"error": f"no thread with id {thread_id!r}"}
@@ -76,25 +97,32 @@ def reopen(conn: sqlite3.Connection, thread_id: str) -> dict[str, Any]:
         "AND auto_closed_by IS NOT NULL ORDER BY id",
         members,
     ).fetchall()
-    if not closed:
+    own = [r for r in closed if r[0] == thread_id]
+    closed = own or [r for r in closed if r[1] == thread_id] or closed
+    if not closed or (not own and _is_done_request(conn, thread_id)):
         return mark_done(conn, thread_id, False)
     reopened = set(members)
+    keep: set[str] = set()
     for tid, by in closed:
+        if _is_request(conn, by):
+            keep.add(by)
         if by in links.group_of(conn, tid):
             links.unlink(conn, tid, by)  # stores 'unlinked', splits, re-triages both items
         else:
             links.store_verdict(conn, tid, by, "unlinked", None, "reopened by owner")
         reopened.update(links.members_of(conn, tid))
+    ids = {tid for tid, _ in closed}
+    for by in keep - ids:
+        reopened.difference_update(links.members_of(conn, by))
+    reopened -= links.settled_of(conn, reopened)
+    reopened |= ids
     with conn:
         conn.executemany(
             "UPDATE threads SET done = 0, snoozed_until = NULL WHERE id = ?",
             [(m,) for m in sorted(reopened)],
         )
-        conn.executemany(
-            "UPDATE threads SET auto_closed_by = NULL, auto_closed_at = NULL, "
-            "auto_close_reason = NULL, auto_close_notified_at = NULL WHERE id = ?",
-            [(tid,) for tid, _ in closed],
-        )
+        for tid, _ in closed:
+            links.clear_auto_close(conn, tid)
         conn.executemany(
             "UPDATE threads SET triaged_at = NULL WHERE id = ?",
             [(links.canonical_of(conn, tid),) for tid, _ in closed],
@@ -124,6 +152,9 @@ def snooze(conn: sqlite3.Connection, thread_id: str, until: str) -> dict[str, An
     if ts <= time.time():
         return {"error": "until must be in the future"}
     members = members_of(conn, thread_id)  # a linked item: snooze applies to all its threads
+    # not to requests closed automatically: their snooze would outlive the open one's reminder
+    settled = links.settled_of(conn, members)
+    members = [m for m in members if m not in settled]
     with conn:
         conn.executemany(
             # alert_held = 0: a reminder that was held before is due again after this snooze

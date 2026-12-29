@@ -1252,8 +1252,6 @@ def close_blocker(
         return "later-untriaged"  # 3
     if category == "noise":
         return "later-noise"  # 3: noise settles nothing
-    if category in CLOSABLE_CATEGORIES:
-        return "later-asks-something"  # 3: a later mail that itself asks stays open
     if owner_addrs is None:
         owner_addrs = owner_identity(conn)[0]
     if _from_owner(conn, later["id"], owner_addrs):
@@ -1261,6 +1259,32 @@ def close_blocker(
     if _has_other_requests(conn, earlier["id"], later["id"]):
         return "item-has-other-requests"  # 7
     return None
+
+
+def _close_settled_part(conn: sqlite3.Connection, earlier: sqlite3.Row, members: list[str]) -> None:
+    """Mark `earlier` and the item's older threads done; newer ones keep their state."""
+    until = _seconds(earlier["last_message_at"])
+    with conn:
+        conn.execute(
+            "UPDATE threads SET done = 1, snoozed_until = NULL WHERE id = ? "
+            f"OR (id IN ({','.join('?' * len(members))}) "
+            f"AND {_seconds_sql('last_message_at')} <= ?)",
+            (earlier["id"], *members, until),
+        )
+
+
+def settled_of(conn: sqlite3.Connection, thread_ids: Iterable[str]) -> set[str]:
+    """Those of `thread_ids` that are closed by an auto-close which still stands (no newer mail
+    since). They keep their own done state while the rest of their linked item may be open."""
+    ids = list(thread_ids)
+    return {
+        r[0]
+        for r in conn.execute(
+            f"SELECT id FROM threads WHERE id IN ({','.join('?' * len(ids))}) AND done = 1 "
+            "AND auto_closed_by IS NOT NULL AND last_message_at <= auto_closed_by_last",
+            ids,
+        )
+    }
 
 
 def auto_close(
@@ -1272,21 +1296,23 @@ def auto_close(
     """Close earlier requests settled by a later mail (design note §3); local only.
 
     For every 'resolved' pair touching `thread_ids` (the members of a just-triaged item), the
-    EARLIER thread is marked done (`state.mark_done`: its whole linked item, Gmail untouched)
-    and gets auto_closed_by/at/reason when all hold:
+    EARLIER thread is marked done (Gmail untouched) and gets auto_closed_by/at/reason when all
+    of the rules below hold. How much of the linked item closes with it depends on the later
+    thread's triage: normally all of it (`state.mark_done`); but when the later mail itself asks
+    something (needs-action/needs-reply), only the earlier thread and the item's threads older
+    than it, so the later thread keeps its own state and the new request stays open.
     1. it is open (not done, not snoozed) and triaged needs-action or needs-reply;
     2. the verdict is 'resolved' (related + resolves) with confidence >= [links]
        auto_close_confidence;
     3. the later thread is newer, its latest mail is not the owner's, and its item is
-       triaged, not noise and not itself needs-action/needs-reply (a later mail that asks
-       something new stays open: the item is not closed, design §3);
+       triaged and not noise;
     4. the pair was a candidate (verdicts are only ever stored for candidates);
     5. the pair was never undone ('unlinked' replaces the verdict, so it is never 'resolved'
        again) and never closed before (idempotent across cycles);
     6. the earlier thread's latest mail is at most [links] auto_close_window_days older;
     7. the item holds no other open request (a thread other than the pair's, not done, snoozed
        or not, needs-action or needs-reply): the rules above are checked for this pair only, so
-       the whole close is skipped, never applied to part of an item.
+       the close is skipped.
     Returns the closes made: [{"id", "by", "reason", "confidence"}]."""
     if not settings.link_auto_close:
         return []
@@ -1312,8 +1338,12 @@ def auto_close(
         earlier, later = rows
         if close_blocker(conn, settings, earlier, later, confidence, now, owner_addrs):
             continue
-        regroup(conn, earlier["id"])  # the pair is linked: the item shows the confirmation
-        mark_done(conn, earlier["id"])
+        # the pair is linked: the item shows the confirmation
+        _, members = regroup(conn, earlier["id"])
+        if later_category(conn, later) in CLOSABLE_CATEGORIES:
+            _close_settled_part(conn, earlier, members)
+        else:
+            mark_done(conn, earlier["id"])
         with conn:
             conn.execute(
                 "UPDATE threads SET auto_closed_by = ?, auto_closed_by_last = ?, "
@@ -1391,6 +1421,15 @@ def members_of(conn: sqlite3.Connection, thread_id: str) -> list[str]:
     return [canonical, *others]
 
 
+def clear_auto_close(conn: sqlite3.Connection, thread_id: str) -> None:
+    """Forget that `thread_id` was auto-closed (its done state is not changed)."""
+    conn.execute(
+        "UPDATE threads SET auto_closed_by = NULL, auto_closed_at = NULL, "
+        "auto_close_reason = NULL, auto_close_notified_at = NULL WHERE id = ?",
+        (thread_id,),
+    )
+
+
 def retriage(conn: sqlite3.Connection, thread_ids: Iterable[str]) -> None:
     """Queue triage again because links changed, not the mail: done/snooze state is kept. A
     thread already queued stays as it is (it may hold new mail)."""
@@ -1426,13 +1465,22 @@ def unlink(conn: sqlite3.Connection, thread_id: str, other_id: str | None = None
         if len(before) == 1:
             return {"error": f"thread {thread_id!r} is not linked to other threads"}
         detach(thread_id)
-    with conn:  # each part keeps the item's state; a member's own may be stale (new mail)
-        conn.execute(
-            "UPDATE threads SET (done, snoozed_until) = "
-            "(SELECT done, snoozed_until FROM threads WHERE id = ?) "
-            f"WHERE id IN ({','.join('?' * len(before))})",
-            (canonical_of(conn, thread_id), *before),
-        )
+    done, snoozed_until = conn.execute(
+        "SELECT done, snoozed_until FROM threads WHERE id = ?", (canonical_of(conn, thread_id),)
+    ).fetchone()
+    settled = settled_of(conn, before)
+    for m in before:  # each part keeps the item's state; a member's own may be stale (new mail)
+        if m in settled:
+            by = conn.execute("SELECT auto_closed_by FROM threads WHERE id = ?", (m,)).fetchone()[0]
+            if by in group_of(conn, m):
+                continue  # still with the mail that settled it: stays closed
+        with conn:
+            conn.execute(
+                "UPDATE threads SET done = ?, snoozed_until = ? WHERE id = ?",
+                (done, snoozed_until, m),
+            )
+            if m in settled and not done:  # open again: its auto-close no longer stands
+                clear_auto_close(conn, m)
     canonicals = {regroup(conn, m)[0] for m in before}
     retriage(conn, canonicals)
     return {"ok": True, "items": sorted(members_of(conn, c) for c in canonicals)}

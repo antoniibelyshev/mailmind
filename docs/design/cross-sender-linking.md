@@ -68,6 +68,33 @@ Anything below the threshold or with `related` only stays as today (merged or ig
 close uses `state.mark_done` (local only, Gmail untouched) and links the pair so the item shows
 the confirmation. A later mail that itself needs action stays open and is not suppressed.
 
+### When the settling mail asks something new (owner decision, 2026-12-28)
+
+"Paid, thanks; please also sign X" closes the earlier request by the same rules (confidence
+≥ 0.85) and **the new ask stays open**. Before, such a mail blocked the close
+(`later-asks-something`, 8 of the 13 misses of run 3 in record 004).
+
+Model: the pair stays one linked item, and `done` is per thread. If the later thread is triaged
+`needs_action`/`needs_reply`, `auto_close` marks only the earlier thread and the item's older
+threads done, instead of `mark_done` on the item. The newest thread stands for the item, so
+the digest, `list`, the assistant and MCP show the new ask without any change. No migration. Splitting
+the pair instead was rejected: it loses the context and the cached verdict that prevents a
+second close. What follows from it:
+
+- **Settled thread**: `done`, `auto_closed_by` set and no mail newer than the settling one
+  (`links.settled_of`). It keeps its own state while the rest of the item is open.
+- **Alerts**: the settling mail is silent only if it asks nothing. The close is announced as
+  usual, with Undo.
+- **Re-triage** never changes the settled thread. An ask the owner already marked done stays
+  done if its mail closes the earlier request only later (a late link).
+- **Done / snooze** on the item apply to all its open threads; Done on the settled thread's id (e.g.
+  the button of its old alert) does not touch the new ask, and a snooze is not copied to it.
+- **Undo** reopens only the settled request and splits the pair; the new ask keeps its state (open,
+  snoozed or done). Reopening a done new ask by its own id leaves the earlier close alone.
+- **Unlink** of the settled thread from the thread that settled it voids the close: the request
+  takes the item's state again.
+- The other rules are unchanged: a third open request in the item still blocks the close.
+
 ## 4. Telling the owner
 
 Only relevant updates reach the owner: no message for the confirmation mail itself when it

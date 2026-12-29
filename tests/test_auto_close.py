@@ -250,28 +250,134 @@ def test_no_close_when_later_mail_is_noise_or_from_owner(conn, tmp_path):
     c.close()
 
 
+def _asks(category="needs-action"):
+    """The settling mail asks something new: "paid; please also sign X"."""
+    return {
+        **FYI,
+        "category": category,
+        "priority": 5,
+        "needs_action": category == "needs-action",
+        "needs_reply": category == "needs-reply",
+        "action": "sign the contract",
+    }
+
+
+def _open_ids(conn):
+    clause, params = state.open_clause()
+    return [r[0] for r in conn.execute(f"SELECT t.id FROM threads t WHERE {clause}", params)]
+
+
 @pytest.mark.parametrize("category", ["needs-action", "needs-reply"])
-def test_later_mail_that_itself_asks_stays_open(conn, category):
-    # "paid; please also sign X": the confirmation asks something new, so nothing is closed
-    asks = dict(
-        FYI,
-        category=category,
-        needs_action=category == "needs-action",
-        needs_reply=category == "needs-reply",
-        action="sign the contract",
-    )
-    run = triage.triage_pending(conn, ScriptedLLM(triage=asks), S)
-    assert _verdict(conn, "R", "C") == "resolved"  # still linked into one item
-    assert run.closed == []
-    for tid in ("R", "C"):
-        assert _row(conn, tid)["done"] == 0 and _row(conn, tid)["auto_closed_by"] is None
-    open_ids = [
-        x[0]
-        for x in conn.execute(
-            "SELECT t.id FROM threads t WHERE " + state.open_clause()[0], state.open_clause()[1]
-        )
-    ]
-    assert open_ids == ["C"]
+def test_settling_mail_that_asks_closes_the_request_and_stays_open(conn, category):
+    llm = ScriptedLLM(triage=_asks(category))
+    run = triage.triage_pending(conn, llm, S)
+    assert [(c["id"], c["by"]) for c in run.closed] == [("R", "C")]
+    assert (_row(conn, "R")["done"], _row(conn, "R")["auto_closed_by"]) == (1, "C")
+    assert _open_ids(conn) == ["C"]
+    open_for = "action" if category == "needs-action" else "reply"
+    assert [t["id"] for t in assistant.search_threads(conn, open_for=open_for)] == ["C"]
+    outbox, now = Outbox(), datetime.now()
+    assert "Payment receipt" in notify.todo_text(conn, now)
+    assert notify.send_alerts(conn, S, outbox, "1", now) == 1
+    assert "sign the contract" in outbox.texts[0]
+    assert notify.send_closes(conn, S, outbox, "1", now) == 1
+    assert "Invoice INV-20418" in outbox.texts[1]
+
+    links.retriage(conn, ["C"])  # a link change, then new mail in the settling thread
+    assert triage.triage_pending(conn, llm, S).closed == []
+    assert (_row(conn, "R")["done"], _open_ids(conn)) == (1, ["C"])
+    _msg(conn, "C", "PayCo <receipts@payco.example>", "Payment receipt", "sign?", -0.001, n=2)
+    assert triage.triage_pending(conn, llm, S).closed == []
+    assert (_row(conn, "R")["done"], _open_ids(conn)) == (1, ["C"])
+
+
+def test_partial_close_takes_older_threads_of_the_item_along(conn):
+    _second_request(conn, category="fyi")
+    with conn:
+        conn.execute("UPDATE threads SET category = 'needs-action' WHERE id = 'C'")
+    assert [c["id"] for c in links.auto_close(conn, S, ["C"])] == ["R"]
+    assert [_row(conn, t)["done"] for t in ("O", "R", "C")] == [1, 1, 0]
+
+
+def test_partial_close_still_blocked_by_another_open_request(conn):
+    _second_request(conn)
+    with conn:
+        conn.execute("UPDATE threads SET category = 'needs-action' WHERE id = 'C'")
+    assert links.auto_close(conn, S, ["C"]) == []
+    assert _row(conn, "R")["done"] == 0
+
+
+def test_new_ask_already_handled_stays_done_when_its_mail_closes_the_request(conn):
+    """The link comes later than the triage (retry, or `settles`), the owner was faster."""
+    triage.triage_pending(conn, ScriptedLLM(related=False, resolves=False, triage=_asks()), S)
+    state.mark_done(conn, "C")
+    links.store_verdict(conn, "R", "C", "resolved", 0.95, "receipt")
+    links.retriage(conn, ["C"])
+    run = triage.triage_pending(conn, ScriptedLLM(triage=_asks()), S)
+    assert [c["id"] for c in run.closed] == ["R"]
+    assert _open_ids(conn) == []
+
+
+def test_done_on_the_closed_request_does_not_close_the_new_ask(conn):
+    triage.triage_pending(conn, ScriptedLLM(triage=_asks()), S)
+    assert state.mark_done(conn, "R")["ok"]  # e.g. the Done button of R's old alert
+    assert _open_ids(conn) == ["C"]
+
+
+@pytest.mark.parametrize("action", ["open", "snooze", "done"])
+def test_undo_of_a_partial_close_keeps_the_new_asks_state(conn, action):
+    llm = ScriptedLLM(triage=_asks())
+    triage.triage_pending(conn, llm, S)
+    until = datetime.now() + timedelta(days=2)
+    if action == "snooze":
+        state.snooze(conn, "C", until.isoformat())
+    elif action == "done":
+        state.mark_done(conn, "C")
+    before = tuple(_row(conn, "C")[k] for k in ("done", "snoozed_until"))
+    assert state.reopen(conn, "R")["unlinked"] == [["R", "C"]]
+    assert triage.triage_pending(conn, llm, S).closed == []
+    assert tuple(_row(conn, "C")[k] for k in ("done", "snoozed_until")) == before
+    assert set(_open_ids(conn)) == ({"R", "C"} if action == "open" else {"R"})
+
+
+def test_reopening_the_done_new_ask_leaves_the_settled_request_closed(conn):
+    triage.triage_pending(conn, ScriptedLLM(triage=_asks()), S)
+    state.mark_done(conn, "C")
+    assert state.reopen(conn, "C") == {"ok": True, "id": "C", "done": False}
+    assert (_row(conn, "R")["done"], _open_ids(conn)) == (1, ["C"])
+
+
+def test_new_ask_settled_later_and_undone_leaves_the_first_close(conn):
+    triage.triage_pending(conn, ScriptedLLM(triage=_asks()), S)
+    _msg(conn, "D", "Sign <n@sign.example>", "Signed", "Contract signed, INV-20418", -0.001)
+    links.store_verdict(conn, "C", "D", "resolved", 0.95, "signed")
+    links.store_verdict(conn, "D", "R", "unrelated", 0.95, "other")
+    run = triage.triage_pending(conn, ScriptedLLM(), S)
+    assert [(c["id"], c["by"]) for c in run.closed] == [("C", "D")]
+    assert _open_ids(conn) == []
+    assert state.reopen(conn, "C")["reopened"] == ["C"]
+    assert (_row(conn, "R")["done"], _row(conn, "R")["auto_closed_by"]) == (1, "C")
+    assert _row(conn, "C")["done"] == 0 and _verdict(conn, "R", "C") == "resolved"
+
+
+def test_unlinking_the_settling_mail_reopens_the_request(conn):
+    triage.triage_pending(conn, ScriptedLLM(triage=_asks()), S)
+    assert links.unlink(conn, "R", "C")["ok"]
+    assert set(_open_ids(conn)) == {"R", "C"}
+    assert notify.pending_closes(conn) == []  # no announcement of a close that is gone
+
+
+def test_reminder_of_the_new_ask_is_not_repeated_by_the_closed_request(conn):
+    llm, outbox, now = ScriptedLLM(triage=_asks()), Outbox(), datetime.now()
+    triage.triage_pending(conn, llm, S)
+    state.snooze(conn, "C", (now + timedelta(days=2)).isoformat())
+    assert _row(conn, "R")["snoozed_until"] is None
+    _msg(conn, "C", "PayCo <receipts@payco.example>", "Payment receipt", "sign?", -0.001, n=2)
+    triage.triage_pending(conn, llm, S)  # new mail: the reminder is due now
+    assert notify.send_alerts(conn, S, outbox, "1", now + timedelta(minutes=1)) == 1
+    links.retriage(conn, ["C"])
+    triage.triage_pending(conn, llm, S)
+    assert _open_ids(conn) == ["C"]
 
 
 def test_no_close_when_later_is_not_newer_or_disabled(conn):
