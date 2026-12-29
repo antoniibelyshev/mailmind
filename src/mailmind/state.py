@@ -154,6 +154,8 @@ def snooze(conn: sqlite3.Connection, thread_id: str, until: str) -> dict[str, An
     members = members_of(conn, thread_id)  # a linked item: snooze applies to all its threads
     # not to requests closed automatically: their snooze would outlive the open one's reminder
     settled = links.settled_of(conn, members)
+    if thread_id in settled:  # not the open request in its item either: it was not asked for
+        return {"error": f"thread {thread_id!r} was closed automatically; reopen it first"}
     members = [m for m in members if m not in settled]
     with conn:
         conn.executemany(

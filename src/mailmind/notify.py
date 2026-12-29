@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from email.utils import parseaddr
 from typing import Protocol
 
-from . import state
+from . import links, state
 from .config import Settings, parse_clock, parse_quiet_hours
 from .links import CLOSABLE_CATEGORIES
 from .telegram import escape
@@ -31,6 +31,8 @@ def _act_done(conn: sqlite3.Connection, settings: Settings, mail_id: str, now: d
 
 
 def _act_remind(conn: sqlite3.Connection, settings: Settings, mail_id: str, now: datetime) -> str:
+    if links.settled_of(conn, [mail_id]):
+        return "Already closed automatically: reopen it first"
     hours = settings.remind_later_hours
     res = state.snooze(conn, mail_id, (now + timedelta(hours=hours)).isoformat())
     return "Thread not found" if "error" in res else f"⏰ Reminded in {hours:g}h"

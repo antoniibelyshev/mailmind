@@ -265,7 +265,8 @@ receipt). mailmind links such threads into one tracked item, but never by sender
    `[links] auto_close_confidence` (0.85), the earlier item is marked done locally (Gmail is not
    touched) and linked to the later mail. If the later mail itself needs action or a reply, only
    the earlier request (with older threads of the item) is closed: the later mail stays open for
-   its new request, and Done, Snooze and Undo then act on the two separately. New mail in the closed
+   its new request, and Done, Snooze and Undo then act on the two separately (the closed
+   request must be reopened before it can be snoozed). New mail in the closed
    request's thread reopens that thread and never closes the new request. Nothing is closed
    when the linked item holds another open request besides these two (needs-action/needs-reply,
    snoozed ones included). `[links] auto_close = false` turns this off. Undo:

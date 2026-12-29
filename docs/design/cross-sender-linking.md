@@ -90,6 +90,9 @@ second close. What follows from it:
   done if its mail closes the earlier request only later (a late link).
 - **Done / snooze** on the item apply to all its open threads; Done on the settled thread's id (e.g.
   the button of its old alert) does not touch the new ask, and a snooze is not copied to it.
+  Snoozing the settled thread's id ("Remind later" on its old alert, the assistant, MCP) changes
+  nothing and says that it was closed automatically and must be reopened first: a done thread
+  sends no reminder, and the new ask must not be hidden in its place.
 - **Undo** reopens only the settled request and splits the pair; the new ask keeps its state (open,
   snoozed or done). Reopening a done new ask by its own id leaves the earlier close alone.
 - **Unlink** of the settled thread from the thread that settled it voids the close: the request

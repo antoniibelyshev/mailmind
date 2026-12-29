@@ -359,6 +359,17 @@ def test_done_on_the_closed_request_does_not_close_the_new_ask(conn):
     assert _open_ids(conn) == ["C"]
 
 
+def test_snooze_of_the_closed_request_does_not_hide_the_new_ask(conn):
+    triage.triage_pending(conn, ScriptedLLM(triage=_asks()), S)
+    until = (datetime.now() + timedelta(days=2)).isoformat()
+    assert "reopen it first" in state.snooze(conn, "R", until)["error"]
+    # the "Remind later" button of R's old alert
+    text = notify.ACTIONS["r"][1](conn, S, "R", datetime.now())
+    assert text == "Already closed automatically: reopen it first"
+    assert [_row(conn, t)["snoozed_until"] for t in ("R", "C")] == [None, None]
+    assert _open_ids(conn) == ["C"]
+
+
 @pytest.mark.parametrize("action", ["open", "snooze", "done"])
 def test_undo_of_a_partial_close_keeps_the_new_asks_state(conn, action):
     llm = ScriptedLLM(triage=_asks())
