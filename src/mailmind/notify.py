@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from email.utils import parseaddr
 from typing import Protocol
 
-from . import state
+from . import links, state
 from .config import Settings, parse_clock, parse_quiet_hours
 from .telegram import escape
 from .triage import is_vip
@@ -30,8 +30,14 @@ def _act_done(conn: sqlite3.Connection, settings: Settings, mail_id: str, now: d
 
 
 def _act_remind(conn: sqlite3.Connection, settings: Settings, mail_id: str, now: datetime) -> str:
+    # a closed item is never reminded about: say so instead of snoozing it
+    row = conn.execute(
+        "SELECT done FROM threads WHERE id = ?", (links.canonical_of(conn, mail_id),)
+    ).fetchone()
+    if row is not None and row["done"]:
+        return "Already closed, no reminder set"
     hours = settings.remind_later_hours
-    res = state.snooze(conn, mail_id, (now + timedelta(hours=hours)).isoformat())
+    res =state.snooze(conn, mail_id, (now + timedelta(hours=hours)).isoformat())
     return "Thread not found" if "error" in res else f"⏰ Reminded in {hours:g}h"
 
 
