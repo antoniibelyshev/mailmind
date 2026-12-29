@@ -410,11 +410,11 @@ def triage_pending(
             )
         now = int(time.time())
         reminder = _pending_reminder(conn, members)  # read before the update clears it
+        new_mail = _has_new_mail(conn, members)
         with conn:
             conn.execute(
                 "UPDATE threads SET category=?, priority=?, summary=?, state_json=?, "
-                "needs_reply=?, needs_action=?, action=?, triaged_at=?, "
-                "done=0, snoozed_until=NULL, alert_held=0 WHERE id=?",
+                "needs_reply=?, needs_action=?, action=?, triaged_at=?, keep_state=0 WHERE id=?",
                 (
                     r.category,
                     r.priority,
@@ -427,9 +427,21 @@ def triage_pending(
                     canonical,
                 ),
             )
+            if new_mail:  # it reopens the item; a link change alone does not
+                conn.execute(
+                    "UPDATE threads SET done=0, snoozed_until=NULL, alert_held=0 WHERE id=?",
+                    (canonical,),
+                )
+            else:  # a done item merged with an open one is open (its snooze stays)
+                conn.execute(
+                    "UPDATE threads SET done=0 WHERE id=? AND EXISTS (SELECT 1 FROM threads "
+                    f"WHERE done=0 AND id IN ({','.join('?' * len(members))}))",
+                    (canonical, *members),
+                )
             # linked threads are part of this item: no separate triage for them
             conn.execute(
-                "UPDATE threads SET triaged_at=? WHERE canonical_id=? AND triaged_at IS NULL",
+                "UPDATE threads SET triaged_at=?, keep_state=0 "
+                "WHERE canonical_id=? AND triaged_at IS NULL",
                 (now, canonical),
             )
         run.done += 1
@@ -437,7 +449,7 @@ def triage_pending(
             # a 'resolved' link of this item may settle an earlier open request (local only)
             run.closed += links.auto_close(conn, settings, members)
         if reminder is not None:  # after auto_close: a snoozed request is never closed
-            _keep_reminder(conn, canonical, members, messages, reminder, now)
+            _keep_reminder(conn, canonical, members, messages, reminder, now, new_mail)
         if r.settles:
             # the named open items become candidates for the normal per-pair verdict; they
             # are never closed here. A new link sends the merged item back to triage, where
@@ -445,11 +457,18 @@ def triage_pending(
             run.named[thread["id"]] = r.settles
             if links.refresh_links(conn, llm, settings, thread["id"], r.settles).linked:
                 new_canonical, _ = links.regroup(conn, thread["id"])
-                with conn:
-                    conn.execute(
-                        "UPDATE threads SET triaged_at = NULL WHERE id = ?", (new_canonical,)
-                    )
+                links.retriage(conn, [new_canonical])
     return run
+
+
+def _has_new_mail(conn: sqlite3.Connection, members: list[str]) -> bool:
+    """True if a member is queued for triage because of its mail, not only a link change."""
+    row = conn.execute(
+        "SELECT 1 FROM threads WHERE triaged_at IS NULL AND keep_state = 0 "
+        f"AND id IN ({','.join('?' * len(members))}) LIMIT 1",
+        members,
+    ).fetchone()
+    return row is not None
 
 
 def _pending_reminder(conn: sqlite3.Connection, members: list[str]) -> int | None:
@@ -472,11 +491,13 @@ def _keep_reminder(
     messages: list[sqlite3.Row],
     until: int,
     now: int,
+    new_mail: bool,
 ) -> None:
     """Re-triage must not drop a promised reminder: it is due now, as the alert about the new
-    mail (whatever its priority). After the owner's own mail it keeps its time."""
+    mail (whatever its priority). After the owner's own mail, or without new mail, it keeps its
+    time."""
     own = links._from_owner(conn, messages[-1]["thread_id"], links.owner_identity(conn)[0])
-    if not own:
+    if new_mail and not own:
         until = min(until, now)
     with conn:
         conn.executemany(
@@ -527,7 +548,6 @@ def _retry_links(conn: sqlite3.Connection, llm: LLM, settings: Settings, limit: 
     for row in rows:
         result = links.refresh_links(conn, llm, settings, row["id"])
         if result.linked:
-            with conn:
-                conn.execute("UPDATE threads SET triaged_at = NULL WHERE id = ?", (row["id"],))
+            links.retriage(conn, [row["id"]])
         if result.failed:
             break  # the LLM is likely unavailable: retry on a later pass

@@ -402,7 +402,7 @@ def test_migration_on_populated_db_keeps_links_and_adds_fields():
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("INSERT INTO thread_links VALUES ('X', 'Y', 'resolved', 1, 'r', 's', 1)")
 
-    assert db.migrate(conn) == len(db.MIGRATIONS) == 10
+    assert db.migrate(conn) == len(db.MIGRATIONS) == 11
 
     assert [tuple(r) for r in conn.execute("SELECT * FROM thread_links ORDER BY 1, 2")] == rows
     conn.execute("INSERT INTO thread_links VALUES ('X', 'Y', 'resolved', 1, 'r', 's', 1)")
@@ -498,7 +498,8 @@ def test_migration_records_the_settling_mail_of_existing_closes(conn):
     _msg(conn, "C", "PayCo <receipts@payco.example>", "Payment FAILED", "pay again", -1, n=2)
     with conn:
         conn.execute("ALTER TABLE threads DROP COLUMN auto_closed_by_last")
-        conn.execute("DELETE FROM schema_version WHERE version = 10")
+        conn.execute("DELETE FROM schema_version WHERE version >= 10")
+        conn.execute("ALTER TABLE threads DROP COLUMN keep_state")
     db.migrate(conn)
     assert _row(conn, "R")["auto_closed_by_last"] == settled
 

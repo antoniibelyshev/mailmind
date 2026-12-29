@@ -102,7 +102,9 @@ def upsert_message(conn: sqlite3.Connection, rec: dict) -> bool:
             rec.get("references"),
         )
     if changed:  # let triage pick the thread up again
-        conn.execute("UPDATE threads SET triaged_at = NULL WHERE id = ?", (rec["thread_id"],))
+        conn.execute(
+            "UPDATE threads SET triaged_at = NULL, keep_state = 0 WHERE id = ?", (rec["thread_id"],)
+        )
     return changed
 
 
@@ -155,7 +157,7 @@ def _apply_label_changes(
         tid = rec["thread_id"]
         with conn:
             prior = conn.execute(
-                "SELECT triaged_at, notified_at FROM threads WHERE id = ?", (tid,)
+                "SELECT triaged_at, notified_at, keep_state FROM threads WHERE id = ?", (tid,)
             ).fetchone()
             if prior is None and (
                 "TRASH" in rec["label_ids"].split(",") or _seconds(rec["internal_date"]) < cutoff
@@ -166,7 +168,8 @@ def _apply_label_changes(
                 threads.add(tid)
             else:
                 conn.execute(
-                    "UPDATE threads SET triaged_at = ?, notified_at = ? WHERE id = ?",
+                    "UPDATE threads SET triaged_at = ?, notified_at = ?, keep_state = ? "
+                    "WHERE id = ?",
                     (*prior, tid),
                 )
     return fetched, threads
@@ -241,8 +244,8 @@ def run_backfill(
     """
     if days < 1:
         raise ValueError("backfill days must be a positive integer")
-    # thread id -> (triaged_at, notified_at) before this call; None if the thread is new.
-    prior: dict[str, tuple[int | None, int | None] | None] = {}
+    # thread id -> (triaged_at, notified_at, keep_state) before; None if the thread is new.
+    prior: dict[str, tuple[int | None, int | None, int] | None] = {}
     fetched = 0
     for mid in client.list_message_ids(f"newer_than:{days}d"):
         if conn.execute("SELECT 1 FROM messages WHERE id = ?", (mid,)).fetchone():
@@ -255,9 +258,9 @@ def run_backfill(
         tid = rec["thread_id"]
         if tid not in prior:
             t = conn.execute(
-                "SELECT triaged_at, notified_at FROM threads WHERE id = ?", (tid,)
+                "SELECT triaged_at, notified_at, keep_state FROM threads WHERE id = ?", (tid,)
             ).fetchone()
-            prior[tid] = (t["triaged_at"], t["notified_at"]) if t else None
+            prior[tid] = tuple(t) if t else None
         with conn:
             upsert_message(conn, rec)
     stamp = int(now if now is not None else time.time())
@@ -269,7 +272,9 @@ def run_backfill(
                 conn.execute("UPDATE threads SET notified_at = ? WHERE id = ?", (stamp, tid))
             else:  # upsert may have reset triage: restore
                 conn.execute(
-                    "UPDATE threads SET triaged_at = ?, notified_at = ? WHERE id = ?", (*old, tid)
+                    "UPDATE threads SET triaged_at = ?, notified_at = ?, keep_state = ? "
+                    "WHERE id = ?",
+                    (*old, tid),
                 )
     return SyncResult("backfill", fetched, new_threads)
 
@@ -299,8 +304,8 @@ def fetch_on_demand(
         close = getattr(ids_iter, "close", None)
         if close:
             close()
-    # thread id -> (triaged_at, notified_at) before this call; None if the thread is new.
-    prior: dict[str, tuple[int | None, int | None] | None] = {}
+    # thread id -> (triaged_at, notified_at, keep_state) before; None if the thread is new.
+    prior: dict[str, tuple[int | None, int | None, int] | None] = {}
     thread_ids: list[str] = []
     for mid in ids:
         row = conn.execute("SELECT thread_id FROM messages WHERE id = ?", (mid,)).fetchone()
@@ -314,9 +319,9 @@ def fetch_on_demand(
             tid = rec["thread_id"]
             if tid not in prior:
                 t = conn.execute(
-                    "SELECT triaged_at, notified_at FROM threads WHERE id = ?", (tid,)
+                    "SELECT triaged_at, notified_at, keep_state FROM threads WHERE id = ?", (tid,)
                 ).fetchone()
-                prior[tid] = (t["triaged_at"], t["notified_at"]) if t else None
+                prior[tid] = tuple(t) if t else None
             with conn:
                 upsert_message(conn, rec)
         if tid not in thread_ids:
@@ -327,7 +332,8 @@ def fetch_on_demand(
         for tid, old in prior.items():
             if old is not None:  # existing thread: restore its state (upsert may reset triage)
                 conn.execute(
-                    "UPDATE threads SET triaged_at = ?, notified_at = ? WHERE id = ?",
+                    "UPDATE threads SET triaged_at = ?, notified_at = ?, keep_state = ? "
+                    "WHERE id = ?",
                     (*old, tid),
                 )
                 continue
