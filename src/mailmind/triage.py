@@ -432,6 +432,12 @@ def triage_pending(
                     "UPDATE threads SET done=0, snoozed_until=NULL, alert_held=0 WHERE id=?",
                     (canonical,),
                 )
+            else:  # a done item merged with an open one is open (its snooze stays)
+                conn.execute(
+                    "UPDATE threads SET done=0 WHERE id=? AND EXISTS (SELECT 1 FROM threads "
+                    f"WHERE done=0 AND id IN ({','.join('?' * len(members))}))",
+                    (canonical, *members),
+                )
             # linked threads are part of this item: no separate triage for them
             conn.execute(
                 "UPDATE threads SET triaged_at=?, keep_state=0 "

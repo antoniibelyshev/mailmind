@@ -1426,6 +1426,13 @@ def unlink(conn: sqlite3.Connection, thread_id: str, other_id: str | None = None
         if len(before) == 1:
             return {"error": f"thread {thread_id!r} is not linked to other threads"}
         detach(thread_id)
+    with conn:  # each part keeps the item's state; a member's own may be stale (new mail)
+        conn.execute(
+            "UPDATE threads SET (done, snoozed_until) = "
+            "(SELECT done, snoozed_until FROM threads WHERE id = ?) "
+            f"WHERE id IN ({','.join('?' * len(before))})",
+            (canonical_of(conn, thread_id), *before),
+        )
     canonicals = {regroup(conn, m)[0] for m in before}
     retriage(conn, canonicals)
     return {"ok": True, "items": sorted(members_of(conn, c) for c in canonicals)}

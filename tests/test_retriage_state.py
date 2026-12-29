@@ -3,10 +3,11 @@
 import pytest
 
 from conftest import NOW, FakeSender
-from mailmind import links, state, triage
+from mailmind import links, state, sync, triage
 from mailmind.config import Settings
 from mailmind.llm import LLMError
 from test_remind_later import HOUR, LLM, arrive, clock, pass_  # noqa: F401
+from test_sync import FakeGmail, msg
 
 
 class FlakyLinks(LLM):
@@ -91,3 +92,59 @@ def test_new_mail_reopens_even_with_a_link_retriage_pending(conn, clock, thread)
     links.retriage(conn, ["B"])  # a later link change must not hide the new mail
     triage.triage_pending(conn, LLM(), Settings())
     assert rows(conn)[links.canonical_of(conn, "B")]["done"] == 0
+
+
+def test_link_retry_of_done_newer_and_open_older_is_open(conn, clock):  # noqa: F811
+    clock[0], llm = NOW, FlakyLinks()
+    two_threads(conn, llm)
+    state.mark_done(conn, "B")
+    llm.broken = False
+    pass_(conn, clock, NOW, FakeSender(), llm)
+    assert links.canonical_of(conn, "A") == "B"
+    assert rows(conn)["B"]["done"] == 0
+
+
+def test_link_retry_of_done_newer_and_snoozed_older_keeps_the_reminder(conn, clock):  # noqa: F811
+    clock[0], llm = NOW, FlakyLinks()
+    two_threads(conn, llm)
+    until = snooze(conn, "A")
+    state.mark_done(conn, "B")
+    llm.broken = False
+    sender = FakeSender()
+    assert pass_(conn, clock, NOW, sender, llm) == 0
+    b = rows(conn)["B"]
+    assert (b["done"], b["snoozed_until"]) == (0, until)
+    assert pass_(conn, clock, NOW + 25 * HOUR, sender, llm) == 1
+
+
+def test_unlink_of_a_reopened_item_leaves_both_parts_open(conn, clock):  # noqa: F811
+    clock[0] = NOW
+    two_threads(conn, LLM())
+    state.mark_done(conn, "B")
+    arrive(conn, "m3", "B", NOW)  # reopens the item; A still carries the old done flag
+    triage.triage_pending(conn, LLM(), Settings())
+    assert links.unlink(conn, "B", "A")["ok"]
+    triage.triage_pending(conn, LLM(), Settings())
+    assert [r["done"] for r in rows(conn).values()] == [0, 0]
+
+
+@pytest.mark.parametrize("path", ["label_change", "backfill", "on_demand"])
+def test_older_mail_fetch_keeps_a_queued_link_retriage(conn, clock, path):  # noqa: F811
+    clock[0] = NOW
+    two_threads(conn, LLM())
+    state.mark_done(conn, "B")
+    assert links.unlink(conn, "B", "A")["ok"]
+    g = FakeGmail()
+    g.messages = {"old": msg("old", tid="B", body="older")}
+    if path == "label_change":
+        with conn:
+            conn.execute("INSERT INTO sync_state VALUES ('history_id', '10')")
+        g.history = (set(), set(), "11", {"old": {"INBOX": False}})
+        sync.run_sync(conn, g)
+    elif path == "backfill":
+        sync.run_backfill(conn, g, 30)
+    else:
+        sync.fetch_on_demand(conn, g, "older", 30)
+    assert conn.execute("SELECT 1 FROM messages WHERE id = 'old'").fetchone()
+    triage.triage_pending(conn, LLM(), Settings())
+    assert [r["done"] for r in rows(conn).values()] == [1, 1]
