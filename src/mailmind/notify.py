@@ -37,7 +37,7 @@ def _act_remind(conn: sqlite3.Connection, settings: Settings, mail_id: str, now:
     if row is not None and row["done"]:
         return "Already closed, no reminder set"
     hours = settings.remind_later_hours
-    res =state.snooze(conn, mail_id, (now + timedelta(hours=hours)).isoformat())
+    res = state.snooze(conn, mail_id, (now + timedelta(hours=hours)).isoformat())
     return "Thread not found" if "error" in res else f"⏰ Reminded in {hours:g}h"
 
 
