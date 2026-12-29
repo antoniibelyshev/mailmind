@@ -11,6 +11,7 @@ from typing import Protocol
 
 from . import links, state
 from .config import Settings, parse_clock, parse_quiet_hours
+from .links import CLOSABLE_CATEGORIES
 from .telegram import escape
 from .triage import is_vip
 
@@ -30,6 +31,8 @@ def _act_done(conn: sqlite3.Connection, settings: Settings, mail_id: str, now: d
 
 
 def _act_remind(conn: sqlite3.Connection, settings: Settings, mail_id: str, now: datetime) -> str:
+    if links.settled_of(conn, [mail_id]):
+        return "Already closed automatically: reopen it first"
     # a closed item is never reminded about: say so instead of snoozing it
     row = conn.execute(
         "SELECT done FROM threads WHERE id = ?", (links.canonical_of(conn, mail_id),)
@@ -129,15 +132,16 @@ def _eligible(
 ) -> list[tuple[sqlite3.Row, str | None]]:
     clause, params = state.open_clause(now)
     # the mail that settled an auto-closed request is the confirmation: no alert of its own,
-    # but newer mail in that thread is alerted as usual
+    # unless it also asks something; newer mail in that thread is alerted as usual
     # an ended snooze (open, so snoozed_until has passed) is a reminder, due until sent once
     rows = conn.execute(
         "SELECT t.* FROM threads t WHERE t.triaged_at IS NOT NULL "
         "AND (t.notified_at IS NULL OR t.notified_at < t.snoozed_until) "
-        "AND NOT EXISTS (SELECT 1 FROM threads c WHERE c.auto_closed_by = t.id "
-        "AND t.last_message_at <= c.auto_closed_by_last) "
+        f"AND (t.category IN ({','.join('?' * len(CLOSABLE_CATEGORIES))}) "
+        "OR NOT EXISTS (SELECT 1 FROM threads c WHERE c.auto_closed_by = t.id "
+        "AND t.last_message_at <= c.auto_closed_by_last)) "
         f"AND t.alert_held = ? AND {clause} ORDER BY t.priority DESC, t.last_message_at DESC",
-        [int(held), *params],
+        [*CLOSABLE_CATEGORIES, int(held), *params],
     ).fetchall()
     vips = settings.vip_senders + state.sender_patterns(conn, "vip")
     noise = state.sender_patterns(conn, "noise")

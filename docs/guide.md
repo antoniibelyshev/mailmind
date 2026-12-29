@@ -158,7 +158,8 @@ in one short message: what was closed (subject, who asked) and why (the reason i
 an **↩ Undo** button. Several closes in one cycle share one message with one Undo button each.
 Undo reopens the item, edits the message to say so and stops mailmind from closing that pair
 again. Reply to the message (for example "why?") to ask about it. The mail that caused the
-close sends no alert of its own. During `[notify] quiet_hours` nothing is sent; the next digest
+close sends no alert of its own, unless it also asks you for something new: then only the earlier
+request is closed, and the new one stays open and alerts as usual. During `[notify] quiet_hours` nothing is sent; the next digest
 lists the closes under "Closed automatically" (with the reason and an Undo button). `mailmind run` sends announcements; buttons and replies work while it is live.
 `mailmind run` sends announcements; buttons and replies work while it is live.
 
@@ -251,7 +252,8 @@ receipt). mailmind links such threads into one tracked item, but never by sender
    on a later triage pass; triage itself goes on.
 4. The item: linked threads are triaged together (all messages, the previous state), and the
    newest thread stands for the item in alerts, the digest, `list`, the assistant and MCP
-   (`linked_threads` lists the others). Done/snooze apply to all of them. Gmail thread ids are
+   (`linked_threads` lists the others). Done/snooze apply to all of them (except to a request
+   that auto-close already closed, see 6). Gmail thread ids are
    not changed. A new follow-up thread alerts once, like any new thread.
 5. Undo: `mailmind unlink THREAD [OTHER]` (or ask the assistant; MCP `unlink_thread` with the
    `state` capability) splits a wrong link; an unlinked pair is never linked again automatically.
@@ -259,12 +261,15 @@ receipt). mailmind links such threads into one tracked item, but never by sender
    it asked of you: a calendar acceptance, a payment receipt, a "fixed" notice; never a reminder,
    "still waiting", postponement, decline or another order/role). When the earlier thread is an
    open needs-action/needs-reply item at most `[links] auto_close_window_days` (30) older, the
-   later mail is not yours, not noise and does not itself need action or a reply (such a mail
-   keeps the item open), and the confidence is at least
+   later mail is not yours and not noise, and the confidence is at least
    `[links] auto_close_confidence` (0.85), the earlier item is marked done locally (Gmail is not
-   touched) and linked to the later mail. Nothing is closed when the linked item holds another
-   open request (needs-action/needs-reply, snoozed ones included), because closing applies to the
-   whole item. `[links] auto_close = false` turns this off. Undo:
+   touched) and linked to the later mail. If the later mail itself needs action or a reply, only
+   the earlier request (with older threads of the item) is closed: the later mail stays open for
+   its new request, and Done, Snooze and Undo then act on the two separately (the closed
+   request must be reopened before it can be snoozed). New mail in the closed
+   request's thread reopens that thread and never closes the new request. Nothing is closed
+   when the linked item holds another open request besides these two (needs-action/needs-reply,
+   snoozed ones included). `[links] auto_close = false` turns this off. Undo:
    `mailmind reopen THREAD` (or the assistant / MCP `reopen_thread`) reopens it, re-triages it
    and never closes or links that pair again.
 
