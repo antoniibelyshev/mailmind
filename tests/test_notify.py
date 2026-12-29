@@ -311,6 +311,14 @@ def test_remind_later_sends_the_alert_again_once(conn, sender, clock):
     assert notify.send_alerts(conn, Settings(), sender, "9", later + timedelta(days=3)) == 1
 
 
+@pytest.mark.parametrize("auto_closed_by", [None, "later"])
+def test_remind_later_on_a_closed_thread_promises_nothing(conn, clock, auto_closed_by):
+    add_thread(conn, "a", done=1, auto_closed_by=auto_closed_by)
+    assert press_remind_later(conn, "a", NOW) == "Already closed, no reminder set"
+    row = conn.execute("SELECT done, snoozed_until FROM threads WHERE id = 'a'").fetchone()
+    assert (row["done"], row["snoozed_until"]) == (1, None)
+
+
 def test_assistant_snooze_reminds_below_the_alert_priority(conn, sender, clock):
     add_thread(conn, "lo", priority=2)  # e.g. a digest item: never alerted
     assistant.run_tool(conn, "snooze", {"id": "lo", "until": "2027-01-17"})
