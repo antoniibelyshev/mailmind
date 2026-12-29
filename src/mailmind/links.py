@@ -1195,6 +1195,20 @@ def pair_order(conn: sqlite3.Connection, a: str, b: str) -> tuple[sqlite3.Row, s
     return earlier, later
 
 
+def judged_earlier(conn: sqlite3.Connection, a: str, b: str) -> str | None:
+    """The thread that was the earlier one when the pair's verdict was given (read from the
+    stored signature, i.e. each thread's newest mail at that time), or None if unknown. New mail
+    in that thread makes it the later one, but 'resolved' still speaks about the old order."""
+    x, y = _pair(a, b)
+    row = conn.execute(
+        "SELECT sig FROM thread_links WHERE thread_id = ? AND linked_thread_id = ?", (x, y)
+    ).fetchone()
+    m = re.fullmatch(r"\d+:(\d+)\|\d+:(\d+)", (row[0] or "") if row else "")
+    if m is None:
+        return None
+    return min((_seconds(int(m[1])), x), (_seconds(int(m[2])), y))[1]
+
+
 def later_category(conn: sqlite3.Connection, later: sqlite3.Row) -> str | None:
     """The category that speaks for the later thread: its own, else its item's (a merged member
     is not triaged by itself)."""
@@ -1247,6 +1261,8 @@ def close_blocker(
         return "earlier-snoozed"  # 1
     if earlier["auto_closed_by"] == later["id"]:
         return "closed-before"  # 5: closed by this pair once already (e.g. reopened)
+    if judged_earlier(conn, earlier["id"], later["id"]) not in (None, earlier["id"]):
+        return "judged-in-other-order"  # 5: 'resolved' was said of `later`, not of `earlier`
     category = later_category(conn, later)
     if category is None:
         return "later-untriaged"  # 3
@@ -1308,7 +1324,9 @@ def auto_close(
        triaged and not noise;
     4. the pair was a candidate (verdicts are only ever stored for candidates);
     5. the pair was never undone ('unlinked' replaces the verdict, so it is never 'resolved'
-       again) and never closed before (idempotent across cycles);
+       again) and never closed before (idempotent across cycles), and the verdict was given
+       for this order: when new mail makes the settled request the newer thread, the old
+       verdict must not close the thread that settled it;
     6. the earlier thread's latest mail is at most [links] auto_close_window_days older;
     7. the item holds no other open request (a thread other than the pair's, not done, snoozed
        or not, needs-action or needs-reply): the rules above are checked for this pair only, so

@@ -291,6 +291,41 @@ def test_settling_mail_that_asks_closes_the_request_and_stays_open(conn, categor
     assert (_row(conn, "R")["done"], _open_ids(conn)) == (1, ["C"])
 
 
+@pytest.mark.parametrize("category", ["fyi", "needs-action"])
+def test_new_mail_in_the_settled_thread_does_not_close_the_new_ask(conn, category):
+    """'resolved' was said of R settled by C; R becoming the newer thread does not reverse it."""
+    triage.triage_pending(conn, ScriptedLLM(triage=_asks()), S)
+    billing = "Hostline Billing <billing@hostline.example>"
+    _msg(conn, "R", billing, "Invoice INV-20418", "Thank you, payment received", -0.001, n=2)
+    llm = ScriptedLLM(triage=FYI if category == "fyi" else _asks())
+    assert triage.triage_pending(conn, llm, S).closed == []
+    links.retriage(conn, ["R"])  # nor on a later pass
+    assert triage.triage_pending(conn, llm, S).closed == []
+    assert (_row(conn, "C")["done"], _row(conn, "C")["auto_closed_by"]) == (0, None)
+    # the owner sees one open item: R, now the newest thread, stands for both; its triage read
+    # the new ask too
+    assert _open_ids(conn) == ["R"] and links.members_of(conn, "R") == ["R", "C"]
+    assert "Your payment for INV-20418" in llm.triage_calls[-1]["user"]
+    outbox = Outbox()
+    alerts = notify.send_alerts(conn, S, outbox, "1", datetime.now())
+    assert alerts == (1 if category == "needs-action" else 0)
+    # undo of the first close splits the pair: the new ask is shown by itself again
+    assert state.reopen(conn, "R")["reopened"] == ["R"]
+    assert set(_open_ids(conn)) == {"R", "C"}
+
+
+def test_verdict_does_not_close_in_the_other_order_when_nothing_was_closed_before(conn):
+    """The close was blocked by R's snooze; then R gets new mail and becomes the newer thread."""
+    until = datetime.now() + timedelta(days=2)
+    state.snooze(conn, "R", until.isoformat())
+    links.store_verdict(conn, "R", "C", "resolved", 0.95, "receipt")  # judged before the snooze
+    assert triage.triage_pending(conn, ScriptedLLM(triage=_asks()), S).closed == []
+    billing = "Hostline Billing <billing@hostline.example>"
+    _msg(conn, "R", billing, "Invoice INV-20418", "Thank you, payment received", -0.001, n=2)
+    assert triage.triage_pending(conn, ScriptedLLM(), S).closed == []
+    assert (_row(conn, "C")["done"], _row(conn, "C")["auto_closed_by"]) == (0, None)
+
+
 def test_partial_close_takes_older_threads_of_the_item_along(conn):
     _second_request(conn, category="fyi")
     with conn:

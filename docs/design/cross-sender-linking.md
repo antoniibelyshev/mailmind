@@ -62,7 +62,8 @@ Close the **earlier** thread only when all hold:
 2. verdict `related` and `resolves` with confidence ≥ 0.85 (higher than the 0.6 for merging);
 3. the later mail is newer, not from the owner, and not a newsletter/noise;
 4. the pair was a candidate by the rules in §1 (the LLM is never asked about arbitrary pairs);
-5. not previously undone for this pair (`unlinked`/`reopened` verdicts are final).
+5. not previously undone for this pair (`unlinked`/`reopened` verdicts are final), and the
+   verdict was given for this order of the two threads (see "New mail in the settled thread").
 
 Anything below the threshold or with `related` only stays as today (merged or ignored). The
 close uses `state.mark_done` (local only, Gmail untouched) and links the pair so the item shows
@@ -93,6 +94,13 @@ second close. What follows from it:
   snoozed or done). Reopening a done new ask by its own id leaves the earlier close alone.
 - **Unlink** of the settled thread from the thread that settled it voids the close: the request
   takes the item's state again.
+- **New mail in the settled thread** ("thank you, payment received") makes it the newer thread.
+  The cached verdict says "the new ask's mail settles the request", not the reverse, so it closes
+  nothing in the new order (`links.judged_earlier`, read from the pair's stored signature; no
+  migration). The pair is not judged again: a mail there that really settles the new ask leaves
+  it open for the owner. The item stays open and, as for any linked item, its newest thread (now
+  the first request's) stands for it, with a triage that reads the messages of both threads. Done
+  on it applies to both threads again, because the first close no longer stands.
 - The other rules are unchanged: a third open request in the item still blocks the close.
 
 ## 4. Telling the owner
